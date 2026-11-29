@@ -7,6 +7,10 @@ const env = process.env;
 
 async function enter(page, token) {
   await page.goto(env.MEMORY_BROWSER_ORIGIN);
+  await openTeamSpace(page, token);
+}
+
+async function openTeamSpace(page, token) {
   await page.getByLabel('访问令牌').fill(token);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByRole('button', { name: '团队知识', exact: true }).click();
@@ -129,6 +133,21 @@ async function run() {
     await page.getByRole('button', {name: '预览影响条数', exact: true}).press('Enter');
     await page.getByText(env.MEMORY_BROWSER_CLAIM, {exact: true}).waitFor();
     for (const width of [1280, 390]) await readShare(browser, width, 200);
+    if (env.V3_QA_DIR && env.MEMORY_BROWSER_EVIDENCE) {
+      const {checkWorkbench} = require(join(env.V3_QA_DIR, 'workbench-qa.cjs'));
+      const searchForm = 'form:has([name=query])';
+      await checkWorkbench(chromium, browser, {
+        project: 'agent-memory', target: env.MEMORY_BROWSER_ORIGIN,
+        output: join(env.MEMORY_BROWSER_EVIDENCE, 'workbench'), executablePath: env.MEMORY_TEST_CHROME,
+        content: searchForm, control: `${searchForm} > button`, coldSelector: '.knowledge-card h3',
+        prepare: async page => {
+          await openTeamSpace(page, env.MEMORY_BROWSER_READER);
+          await search(page);
+          await page.getByRole('heading', {name: 'Starlight crates are inspected in the north loading bay.'}).scrollIntoViewIfNeeded();
+        },
+        milestones: ['navigation', 'reader authentication', 'team and purpose selected', 'authorized search result visible'],
+      });
+    }
     assert.deepEqual(errors, []);
     process.stdout.write(JSON.stringify({ chromium: browser.version(), checks: [
       'search-current-scope', 'switch-purpose-clears-previous-evidence', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form',
