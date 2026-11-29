@@ -227,6 +227,7 @@
       boundary.append(deadline);
       output.replaceChildren(heading, el('blockquote', data.excerpt), boundary,
         el('p', data.allow_model ? '允许本地模型使用这段文字。' : '本地模型不可使用这段文字。'),
+        el('p', sourcePositionText(data.source_position)),
         el('p', `原文 ${data.source} · 字节 ${data.start}–${data.end}`));
       heading.tabIndex = -1;
       heading.focus();
@@ -252,14 +253,20 @@
       output.replaceChildren();
     }
     action.addEventListener('input', invalidate);
+    function selectParagraph(id, statement) {
+      invalidate();
+      action.elements.source.value = id;
+      action.elements.start.value = 0;
+      action.elements.end.value = new TextEncoder().encode(statement).length;
+      action.elements.start.focus();
+    }
+    const lookup = personalSourceLookup(source => selectParagraph(source.id, source.evidence));
     const personal = receipt('登记个人证据', [['statement', '本人经验原文', 'area']], async values => {
       const statement = values.statement.trim();
       const now = new Date().toISOString();
       const saved = await api('source', { subject: session.who.actor, purpose: 'personal', session: 'team-evidence',
         external_id: key(), occurred: now, kind: 'user', statement });
-      action.elements.source.value = saved.source;
-      action.elements.end.value = new TextEncoder().encode(statement).length;
-      invalidate();
+      if (proposal.isConnected) selectParagraph(saved.source, statement);
       return saved;
     });
     const confirm = button('确认提交已预览的提名', async () => {
@@ -273,7 +280,7 @@
     });
     confirm.hidden = true;
     proposal.append(action, output, confirm);
-    target.append(personal, proposal);
+    target.append(personal, lookup, proposal);
   }
 
   function showReview(target, space) {

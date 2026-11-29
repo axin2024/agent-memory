@@ -222,9 +222,10 @@ type NominationInput struct {
 
 type TeamNomination struct {
 	NominationInput
-	ID      string `json:"nomination_id"`
-	Excerpt string `json:"excerpt"`
-	Replay  bool   `json:"replayed,omitempty"`
+	Position SourcePosition `json:"source_position"`
+	ID       string         `json:"nomination_id"`
+	Excerpt  string         `json:"excerpt"`
+	Replay   bool           `json:"replayed,omitempty"`
 }
 
 func validSpan(text string, start, end int) bool {
@@ -246,10 +247,11 @@ func (s *Service) Nominate(ctx context.Context, who Identity, space string, in N
 		}
 		scope := s.scope(who.Tenant, who.Actor)
 		var statement, digest string
+		position := SourcePosition{App: who.Actor}
 		var expiry time.Time
-		err := tx.QueryRowContext(ctx, `SELECT statement,digest,expires FROM sources WHERE scope_hash=? AND source_hash=?
+		err := tx.QueryRowContext(ctx, `SELECT statement,digest,expires,session_id,external_id FROM sources WHERE scope_hash=? AND source_hash=?
 			AND kind='user' AND statement IS NOT NULL AND app=? AND expires>UTC_TIMESTAMP(6)`, scope, in.Source, who.Actor).
-			Scan(&statement, &digest, &expiry)
+			Scan(&statement, &digest, &expiry, &position.Session, &position.External)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: source has no transferable owner evidence", ErrInput)
 		}
@@ -260,7 +262,7 @@ func (s *Service) Nominate(ctx context.Context, who Identity, space string, in N
 		if !validSpan(statement, in.Start, in.End) || in.Expires.After(expiry) {
 			return fmt.Errorf("%w: evidence span or sharing expiry", ErrInput)
 		}
-		result = TeamNomination{NominationInput: in, Excerpt: statement[in.Start:in.End]}
+		result = TeamNomination{NominationInput: in, Position: position, Excerpt: statement[in.Start:in.End]}
 		var old TeamNomination
 		var revoked sql.NullInt64
 		err = tx.QueryRowContext(ctx, `SELECT nomination,start_byte,end_byte,expires,allow_model,revoked_seq FROM team_nominations

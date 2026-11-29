@@ -107,6 +107,39 @@ function receipt(title, fields, action) {
   return node;
 }
 
+function sourcePositionText(source) {
+  return `应用 ${source.app} · 会话 ${source.session} · 段落 ${source.external_id}`;
+}
+
+function personalSourceLookup(select) {
+  const node = panel('按会话和段落查找原文');
+  const output = el('div');
+  output.setAttribute('aria-live', 'polite');
+  const fields = [['session', '原文会话标识'], ['external_id', '原文段落编号']];
+  if (!select) fields.unshift(['app', '原文应用标识', 'text', session.who.actor]);
+  let request = 0;
+  const lookup = form(fields, '查找原文', async values => {
+    const current = ++request;
+    output.replaceChildren();
+    const source = await api('source/locate', {app: session.who.actor, ...values});
+    if (current !== request || !node.isConnected) return;
+    const heading = el('h3', '原文段落');
+    heading.tabIndex = -1;
+    output.append(heading, el('p', sourcePositionText(source)), el('blockquote', source.evidence));
+    if (select) output.append(button('选择这个段落', () => {
+      select(source);
+      output.replaceChildren();
+    }));
+    heading.focus();
+  });
+  lookup.addEventListener('input', () => {
+    request++;
+    output.replaceChildren();
+  });
+  node.append(lookup, output);
+  return node;
+}
+
 function personalForget(statusInput) {
   const node = panel('遗忘记忆');
   const preview = el('div', undefined, 'forget-preview');
@@ -181,7 +214,7 @@ const sections = {
     const cards = el('div', undefined, 'grid');
     for (const fact of data.facts) {
       const card = panel(fact.slot + ' · R' + fact.version);
-      card.append(el('p', fact.value), el('small', fact.purpose + ' / ' + fact.source.app + ' / ' + fact.source.external_id));
+      card.append(el('p', fact.value), el('small', fact.purpose + ' · ' + sourcePositionText(fact.source)));
       if (fact.source.evidence) card.append(el('blockquote', fact.source.evidence));
       const actions = el('div', undefined, 'actions');
       actions.append(button('纠正', async () => {
@@ -210,7 +243,7 @@ const sections = {
       cards.append(card);
     }
     if (!data.facts.length) cards.append(el('p','当前没有已生效的记忆。','hint'));
-    target.append(cards);
+    target.append(cards, personalSourceLookup());
   }],
   pending: ['候选审核', async target => {
     const rows = await api('pending');
@@ -252,7 +285,7 @@ const sections = {
       const dateLine = el('p', atLabel + ' ');
       dateLine.append(when);
       block.append(el('h4', title), el('p', value), dateLine,
-        el('p', `应用 ${source.app} · 会话 ${source.session} · 来源 ${source.external_id}`));
+        el('p', sourcePositionText(source)));
       if (source.evidence) block.append(el('blockquote', source.evidence));
       return block;
     }
@@ -379,7 +412,7 @@ const sections = {
   source: ['应用写入', target => {
     const grid = el('div', undefined, 'grid');
     const source = receipt('登记来源', [['subject','用户标识'],['purpose','用途','text','support'],
-      ['session','会话标识'],['external_id','来源编号'],['time','事件时间（本地时间）','datetime-local',date(Date.now()-60000)],
+      ['session','会话标识'],['external_id','段落编号'],['time','事件时间（本地时间）','datetime-local',date(Date.now()-60000)],
       ['kind','来源分类（user / quotation / transient）','text','user'],['statement','来源文本','area']],
     values => api('source',{ subject:values.subject, purpose:values.purpose, session:values.session, external_id:values.external_id,
       occurred:iso(values.time), kind:values.kind, statement:values.statement.trim() }));

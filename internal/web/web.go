@@ -272,6 +272,8 @@ func (e Endpoint) api(w http.ResponseWriter, r *http.Request) {
 		body, err = input(w, r, func(in operation) (any, error) { return s.RevokeConsent(ctx, who, in.App, in.Purpose, in.Key) })
 	case "POST /api/source":
 		body, err = input(w, r, func(in memory.Source) (any, error) { return s.Ingest(ctx, who, in) })
+	case "POST /api/source/locate":
+		body, err = input(w, r, func(in memory.SourcePosition) (any, error) { return s.PersonalSource(ctx, who, in) })
 	case "POST /api/source-conflicts/dismiss":
 		body, err = input(w, r, func(in dismissConflictRequest) (any, error) {
 			return done, s.DismissSourceConflict(ctx, who, in.ID)

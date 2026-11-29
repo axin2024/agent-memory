@@ -143,6 +143,18 @@ func TestHTTP(t *testing.T) {
 	source := memory.Source{Subject: "riley", Purpose: "support", Session: "web-session", External: "web-source", Kind: "user",
 		Occurred: time.Now().Add(-time.Minute), Statement: "Remember my notifications as sms."}
 	request("POST", "/api/source", app, source, 200)
+	position := memory.SourcePosition{App: "assistant", Session: source.Session, External: source.External}
+	locate := "/api/source/locate"
+	var original memory.SourceRef
+	if err := json.Unmarshal(request("POST", locate, owner, position, 200), &original); err != nil ||
+		original.ID == "" || original.App != position.App || original.Session != source.Session ||
+		original.External != source.External || original.Evidence != source.Statement {
+		t.Fatalf("source location did not resolve the stored paragraph: %+v (%v)", original, err)
+	}
+	request("POST", locate, owner, memory.SourcePosition{App: position.App, Session: "other-session", External: position.External}, 404)
+	request("POST", locate, otherUser, position, 404)
+	request("POST", locate, otherTenant, position, 404)
+	request("POST", locate, app, position, 403)
 	changed := source
 	changed.Statement = "Remember my notifications as parcel."
 	receive := func(in memory.Source, replayed bool) string {
@@ -365,6 +377,7 @@ func TestHTTP(t *testing.T) {
 		t.Fatal("forgetting left source conflicts")
 	}
 	request("POST", "/api/shared", "", map[string]string{"token": share.Token}, 404)
+	request("POST", locate, owner, position, 404)
 	request("POST", "/api/source", app, source, 410)
 	request("POST", "/api/forget", owner, map[string]any{"key": "forget-account", "all": true}, 200)
 	request("GET", statusPath, owner, nil, 404)

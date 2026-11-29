@@ -200,13 +200,29 @@ async function checkNomination(page) {
   await enter(page, env.MEMORY_BROWSER_AUTHOR);
   const prefix = '保留在个人空间。';
   const excerpt = 'Wrap sealed totes before loading.';
-  await page.getByLabel('本人经验原文').fill(prefix + excerpt + '留作个人记录。');
+  const statement = prefix + excerpt + '留作个人记录。';
+  await page.getByLabel('本人经验原文').fill(statement);
   const personal = page.locator('section').filter({has: page.getByRole('heading', {name: '登记个人证据', exact: true})}).last();
   const sourceResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/source');
   await personal.getByRole('button', {name: '提交', exact: true}).press('Enter');
   const registered = await sourceResponse;
   assert.equal(registered.status(), 200);
   const {source} = await registered.json();
+  await page.waitForFunction(id => document.querySelector('input[name="source"]').value === id, source);
+  const {subject, session, external_id} = registered.request().postDataJSON();
+  const locationText = `应用 ${subject} · 会话 ${session} · 段落 ${external_id}`;
+  const location = page.locator('section').filter({has: page.getByRole('heading', {name: '按会话和段落查找原文', exact: true})}).last();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height: 845});
+    await location.getByLabel('原文会话标识').fill(session);
+    await location.getByLabel('原文段落编号').fill(external_id);
+    await location.getByRole('button', {name: '查找原文', exact: true}).press('Enter');
+    await location.getByText(locationText, {exact: true}).waitFor();
+    assert.equal(await location.locator('blockquote').textContent(), statement);
+    if (env.MEMORY_BROWSER_EVIDENCE) await location.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, `source-location-${width}.png`)});
+  }
+  await page.getByLabel('个人来源摘要').fill('');
+  await location.getByRole('button', {name: '选择这个段落'}).press('Enter');
   await page.waitForFunction(id => document.querySelector('input[name="source"]').value === id, source);
 
   const from = Buffer.byteLength(prefix);
@@ -230,6 +246,7 @@ async function checkNomination(page) {
   assert.equal(checked.status(), 200);
   const previewed = await checked.json();
   assert.equal(previewed.source, source);
+  assert.deepEqual(previewed.source_position, {app: subject, session, external_id});
   assert.deepEqual([previewed.excerpt, previewed.start, previewed.end, previewed.purpose, previewed.grant_rev, previewed.allow_model],
     [excerpt, from, to, 'operations', 1, true]);
   assert.equal(previewed.nomination_id, '');
@@ -237,6 +254,7 @@ async function checkNomination(page) {
   const quote = page.locator('blockquote').filter({hasText: excerpt});
   assert.equal(await quote.textContent(), excerpt);
   const details = quote.locator('..');
+  await details.getByText(locationText, {exact: true}).waitFor();
   assert.equal(await details.locator('time').getAttribute('datetime'), previewed.expires_at);
   await details.getByText('允许本地模型使用这段文字。', {exact: true}).waitFor();
   assert.equal(submitRequests, 0);

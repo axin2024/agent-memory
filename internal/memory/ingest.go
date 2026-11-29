@@ -40,6 +40,42 @@ type Submission struct {
 	Confidence string `json:"confidence,omitempty"`
 }
 
+type SourcePosition struct {
+	App      string `json:"app"`
+	Session  string `json:"session"`
+	External string `json:"external_id"`
+}
+
+func (s *Service) PersonalSource(ctx context.Context, who Identity, position SourcePosition) (SourceRef, error) {
+	if who.Role != "owner" {
+		return SourceRef{}, ErrDenied
+	}
+	if !validID(position.App) || !validID(position.Session) || !validID(position.External) {
+		return SourceRef{}, ErrInput
+	}
+	if err := s.lock(ctx); err != nil {
+		return SourceRef{}, err
+	}
+	defer s.mu.Unlock()
+	var ref SourceRef
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := authorize(ctx, tx, who); err != nil {
+			return err
+		}
+		scope := s.scope(who.Tenant, who.Actor)
+		id := s.source(scope, position.App, position.Session, position.External)
+		p, err := evidence(ctx, tx, scope, id)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (p.Evidence == "" || !p.Expires.After(time.Now())) {
+			return ErrMissing
+		}
+		if err == nil {
+			ref = p.SourceRef
+		}
+		return err
+	})
+	return ref, err
+}
+
 var (
 	explicit    = regexp.MustCompile(`(?i)^(?:remember my|my long-term preference for) ([a-z0-9_-]+) (?:is|as) ([^\r\n]+)$`)
 	explicitZH  = regexp.MustCompile(`^我的长期偏好[：:]([a-z0-9_-]+)[=:：](.+)$`)
