@@ -119,13 +119,14 @@ func (s *Service) TeamWithdrawalStatus(ctx context.Context, who Identity, operat
 }
 
 type TeamWithdrawalPreview struct {
-	Space         string `json:"space_id"`
-	Nomination    string `json:"nomination_id"`
-	AffectedCount int    `json:"affected_count"`
+	Space         string   `json:"space_id"`
+	Nomination    string   `json:"nomination_id"`
+	AffectedCount int      `json:"affected_count"`
+	Claims        []string `json:"claim_ids"`
 }
 
 func (s *Service) PreviewTeamWithdrawal(ctx context.Context, who Identity, id string) (TeamWithdrawalPreview, error) {
-	result := TeamWithdrawalPreview{Nomination: id}
+	result := TeamWithdrawalPreview{Nomination: id, Claims: []string{}}
 	if who.Role != "owner" || len(id) != 32 {
 		return result, ErrInput
 	}
@@ -144,7 +145,23 @@ func (s *Service) PreviewTeamWithdrawal(ctx context.Context, who Identity, id st
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: nomination", ErrMissing)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT claim_id FROM team_claim_evidence WHERE tenant=? AND space_id=?
+			AND nomination=? ORDER BY claim_id LIMIT 500`, who.Tenant, result.Space, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var claim string
+			if err := rows.Scan(&claim); err != nil {
+				return err
+			}
+			result.Claims = append(result.Claims, claim)
+		}
+		return rows.Err()
 	})
 	return result, err
 }

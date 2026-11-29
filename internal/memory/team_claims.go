@@ -62,10 +62,11 @@ type TeamClaim struct {
 }
 
 type TeamVote struct {
-	Actor    string `json:"actor,omitempty"`
-	Decision string `json:"decision"`
-	Reason   string `json:"reason"`
-	ClaimRev uint64 `json:"claim_rev,omitempty"`
+	Actor    string     `json:"actor,omitempty"`
+	Decision string     `json:"decision"`
+	Reason   string     `json:"reason"`
+	ClaimRev uint64     `json:"claim_rev,omitempty"`
+	Decided  *time.Time `json:"decided_at,omitempty"`
 }
 
 type teamEvidence struct {
@@ -319,7 +320,7 @@ func teamClaimView(ctx context.Context, tx *sql.Tx, tenant, space, purpose, id s
 		return result, ErrRecovery
 	}
 	if review {
-		votes, err := tx.QueryContext(ctx, `SELECT actor,decision,reason FROM team_votes WHERE tenant=? AND space_id=? AND claim_id=? ORDER BY created,actor`,
+		votes, err := tx.QueryContext(ctx, `SELECT actor,decision,reason,created FROM team_votes WHERE tenant=? AND space_id=? AND claim_id=? ORDER BY created,actor`,
 			tenant, space, id)
 		if err != nil {
 			return result, err
@@ -327,7 +328,7 @@ func teamClaimView(ctx context.Context, tx *sql.Tx, tenant, space, purpose, id s
 		defer votes.Close()
 		for votes.Next() {
 			var vote TeamVote
-			if err = votes.Scan(&vote.Actor, &vote.Decision, &vote.Reason); err != nil {
+			if err = votes.Scan(&vote.Actor, &vote.Decision, &vote.Reason, &vote.Decided); err != nil {
 				return result, err
 			}
 			result.ReviewVotes = append(result.ReviewVotes, vote)

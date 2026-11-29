@@ -108,13 +108,19 @@ try {
         })
     }
     $statement = 'Starlight crates are inspected in the north loading bay.'
+    $sourcePrefix = 'Remember my warehouse as '
+    $sourceEnd = $sourcePrefix.Length + $statement.Length
     $personal = Invoke-API Post source $author @{subject='casey';purpose='personal';session='rehearsal';external_id='inspection';
-        kind='user';occurred=[datetime]::UtcNow.AddSeconds(-10).ToString('o');statement=$statement}
+        kind='user';occurred=[datetime]::UtcNow.AddSeconds(-10).ToString('o');statement=$sourcePrefix + $statement}
+    $null = Invoke-API Post review $author @{candidate=$personal.candidate;expected_version=0;accept=$true}
+    $publicShare = Invoke-API Post share $author @{slot='warehouse';purpose='personal';minutes=15}
+    $sharedFact = Invoke-API Post shared '' @{token=$publicShare.token}
+    if ($sharedFact.slot -cne 'warehouse' -or $sharedFact.value -cne $statement.TrimEnd('.')) { throw 'Share did not expose the intended fact.' }
     $nomination = Invoke-API Post 'team-spaces/shop-floor/nominations' $author @{purpose='operations';source=$personal.source;
-        grant_rev=1;start=0;end=$statement.Length;expires_at=[datetime]::UtcNow.AddMinutes(30).ToString('o');allow_model=$false}
+        grant_rev=1;start=$sourcePrefix.Length;end=$sourceEnd;expires_at=[datetime]::UtcNow.AddMinutes(30).ToString('o');allow_model=$false}
     $draft = @{purpose='operations';topic='starlight';applicability='north loading bay';valid_from=[datetime]::UtcNow.AddSeconds(-5).ToString('o');
         nomination_ids=@($nomination.nomination_id);grant_revisions=@(1);sentences=@($statement);
-        evidence_spans=@(@{nomination_id=$nomination.nomination_id;sentence=0;start=0;end=$statement.Length})}
+        evidence_spans=@(@{nomination_id=$nomination.nomination_id;sentence=0;start=$sourcePrefix.Length;end=$sourceEnd})}
     $savedClaim = Invoke-API Post 'team-spaces/shop-floor/claims' $author $draft 201 'first-team-claim'
     $changed = $draft.Clone()
     $changed['applicability'] = 'south loading bay'
@@ -134,26 +140,48 @@ try {
         throw 'Team draft did not recover after the first write.'
     }
     $null = Invoke-API Get "${ref}?purpose=operations" $reader $null 404
-    foreach ($token in @($reviewer,$owner)) {
-        $published = Invoke-API Post "$ref/votes?purpose=operations" $token @{claim_rev=1;decision='approve';reason='Compared with the nominated evidence'}
-    }
-    if ($published.review_state -cne 'published' -or $published.review_votes.Count -ne 2) { throw 'Team claim did not receive two independent reviews.' }
-    $search = Invoke-API Post 'team-spaces/shop-floor/search' $reader @{purpose='operations';query='Starlight crates'}
-    if ($search.hits.Count -ne 1 -or $search.hits[0].citations[0].excerpt -cne $statement) { throw 'Team source did not search after restart.' }
     $browserProof = $null
     if ($env:MEMORY_TEST_BROWSER_SCRIPT) {
+        $secondSpace = Invoke-API Put 'team-spaces/returns' $owner @{label='Returns';purpose='triage';policy_rev=0;active=$true}
+        $null = Invoke-API Put 'team-spaces/returns/membership' $owner @{actor='reader';role='reader';purpose='triage';policy_rev=$secondSpace.policy_rev;active=$true;can_export=$false}
         $env:MEMORY_BROWSER_ORIGIN = $address
         $env:MEMORY_BROWSER_READER = $reader
+        $env:MEMORY_BROWSER_REVIEWER = $reviewer
+        $env:MEMORY_BROWSER_AUTHOR = $author
         $env:MEMORY_BROWSER_OWNER = $owner
         $env:MEMORY_BROWSER_CLAIM = $savedClaim.claim_id
+        $env:MEMORY_BROWSER_NOMINATION = $nomination.nomination_id
+        $env:MEMORY_BROWSER_SHARE = $publicShare.token
         $browserProof = & node $env:MEMORY_TEST_BROWSER_SCRIPT
         if ($LASTEXITCODE) { throw 'Team workbench browser checks failed.' }
         $browserProof = $browserProof | ConvertFrom-Json -AsHashtable
+    } else {
+        foreach ($token in @($reviewer,$owner)) {
+            $null = Invoke-API Post "$ref/votes?purpose=operations" $token @{claim_rev=1;decision='approve';reason='Compared with the nominated evidence'}
+        }
     }
-    $withdrawn = Invoke-API Post "team-nominations/$($nomination.nomination_id)/withdraw" $author $null 200 'withdraw-upgrade-rehearsal'
+    $published = Invoke-API Get "${ref}?purpose=operations" $owner
+    if ($published.review_state -cne 'published' -or $published.review_votes.Count -ne 2 -or
+        !$published.review_votes[0].decided_at -or !$published.review_votes[1].decided_at) { throw 'Team claim did not receive two timestamped independent reviews.' }
     $search = Invoke-API Post 'team-spaces/shop-floor/search' $reader @{purpose='operations';query='Starlight crates'}
-    if ($search.hits.Count -ne 0 -or $withdrawn.affected_claims.Count -ne 1 -or $withdrawn.index_caught_up) {
+    if ($search.hits.Count -ne 1 -or $search.hits[0].citations[0].excerpt -cne $statement) { throw 'Team source did not search after restart.' }
+    $impact = Invoke-API Get "team-nominations/$($nomination.nomination_id)/impact" $author
+    if ($impact.affected_count -ne 1 -or $impact.claim_ids[0] -cne $savedClaim.claim_id) { throw 'Withdrawal preview did not identify the exact dependent claim.' }
+    $forgottenSource = Invoke-API Post forget $author @{slot='warehouse';key='withdraw-upgrade-rehearsal'}
+    $withdrawn = Invoke-API Get "team-withdrawals/$($forgottenSource.id)" $author
+    $search = Invoke-API Post 'team-spaces/shop-floor/search' $reader @{purpose='operations';query='Starlight crates'}
+    if ($search.hits.Count -ne 0 -or $withdrawn.affected_claims.Count -ne 1 -or
+        $withdrawn.affected_claims[0].claim_id -cne $savedClaim.claim_id -or $withdrawn.index_caught_up) {
         throw 'The service exposed a claim before its rebuilt search index caught up.'
+    }
+    $null = Invoke-API Post shared '' @{token=$publicShare.token} 404
+    if ($browserProof) {
+        $env:MEMORY_BROWSER_WITHDRAWAL = $withdrawn.id
+        try {
+            $afterBrowser = & node $env:MEMORY_TEST_BROWSER_SCRIPT
+            if ($LASTEXITCODE) { throw 'Team workbench browser checks failed after withdrawal.' }
+            $browserProof.withdrawal = $afterBrowser | ConvertFrom-Json -AsHashtable
+        } finally { Remove-Item Env:MEMORY_BROWSER_WITHDRAWAL }
     }
     $replay = Invoke-API Post source $first $source
     if (!$written.source -or !$replay.replayed -or $replay.source -cne $written.source) {
@@ -179,8 +207,10 @@ try {
         assistants_recalling_original=2; post_forget_queue_size=0; watermark=$receipt.watermark;
         backup_sha256=(Get-FileHash -LiteralPath $dump -Algorithm SHA256).Hash.ToLowerInvariant(); no_personal_backfill=$true;
         first_team_claim_restarted=$true; claim_id=$savedClaim.claim_id; grant_validation_422=$true; idempotency_conflict_409=$true;
-        distinct_approvals=$published.review_votes.Count; post_withdrawal_hits=$search.hits.Count; browser=$browserProof} | ConvertTo-Json -Depth 6 -Compress
+        distinct_approvals=$published.review_votes.Count; post_withdrawal_hits=$search.hits.Count; old_share_status=404;
+        withdrawal_watermark=$withdrawn.watermark; browser=$browserProof} | ConvertTo-Json -Depth 6 -Compress
 } finally {
     if ($process -and !$process.HasExited) { Stop-Process -InputObject $process; $process.WaitForExit() }
+    Remove-Item Env:MEMORY_BROWSER_SHARE -ErrorAction SilentlyContinue
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
 }

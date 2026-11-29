@@ -1,46 +1,139 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { join } = require('node:path');
 const { chromium } = require(process.env.MEMORY_TEST_PLAYWRIGHT || 'playwright');
+const env = process.env;
 
 async function enter(page, token) {
-  await page.goto(process.env.MEMORY_BROWSER_ORIGIN);
+  await page.goto(env.MEMORY_BROWSER_ORIGIN);
   await page.getByLabel('访问令牌').fill(token);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByRole('button', { name: '团队知识', exact: true }).click();
   await page.getByRole('button', { name: /Shop floor · operations/ }).click();
 }
 
+async function claim(page) {
+  await page.getByLabel('知识编号', {exact: true}).fill(env.MEMORY_BROWSER_CLAIM);
+  await page.getByRole('button', {name: '读取结论与逐句出处', exact: true}).press('Enter');
+}
+
+async function search(page) {
+  await page.getByLabel('查询问题').fill('Starlight crates');
+  await page.getByRole('button', {name: '搜索团队知识', exact: true}).press('Enter');
+}
+
+async function readShare(browser, width, expectedStatus) {
+  const page = await browser.newPage({viewport: {width, height: 845}});
+  try {
+    const received = page.waitForResponse(response => new URL(response.url()).pathname === '/api/shared');
+    await page.goto(new URL('/share#' + env.MEMORY_BROWSER_SHARE, env.MEMORY_BROWSER_ORIGIN).href);
+    const response = await received;
+    assert.equal(response.status(), expectedStatus);
+    assert.equal(new URL(page.url()).hash, '');
+    assert.equal(response.request().headers().authorization, undefined);
+    const shared = page.locator('#shared');
+    if (expectedStatus === 200) {
+      await shared.getByRole('heading', {name: 'warehouse', exact: true}).waitFor();
+      await shared.getByText('Starlight crates are inspected in the north loading bay', {exact: true}).waitFor();
+    } else {
+      await shared.getByText('记录当前不可用', {exact: true}).waitFor();
+      assert.equal(await shared.getByText('Starlight crates', {exact: false}).count(), 0);
+      const layout = width === 390 ? 'mobile' : 'desktop';
+      if (env.MEMORY_BROWSER_EVIDENCE) await shared.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, `old-share-${layout}.png`)});
+    }
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.MEMORY_TEST_CHROME, headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({viewport: {width: 1280, height: 845}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await enter(page, process.env.MEMORY_BROWSER_READER);
-    await page.getByLabel('查询问题').fill('Starlight crates');
-    await page.getByRole('button', { name: '搜索团队知识', exact: true }).click();
-    await page.getByRole('heading', { name: 'Starlight crates are inspected in the north loading bay.' }).waitFor();
-    await page.locator('blockquote').filter({ hasText: 'north loading bay' }).waitFor();
+    if (env.MEMORY_BROWSER_WITHDRAWAL) {
+      await enter(page, env.MEMORY_BROWSER_READER);
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({width, height: 845});
+        await claim(page);
+        await page.getByText('当前条件下无法访问原结论与证据。', {exact: true}).waitFor();
+        await search(page);
+        await page.getByText('没有可用的已审核知识。', {exact: true}).waitFor();
+        assert.equal(await page.getByText('north loading bay', {exact: false}).count(), 0);
+        await readShare(browser, width, 404);
+      }
+      await enter(page, env.MEMORY_BROWSER_AUTHOR);
+      await page.getByLabel('撤回操作编号', {exact: true}).fill(env.MEMORY_BROWSER_WITHDRAWAL);
+      await page.getByRole('button', {name: '读取撤回回执', exact: true}).press('Enter');
+      await page.getByText(/撤回水位 \d+ · 索引待更新/).waitFor();
+      await page.getByText(/已影响 1 条知识/).waitFor();
+      assert.deepEqual(errors, []);
+      process.stdout.write(JSON.stringify({ checks: ['historical-claim-redacted', 'search-hides-withdrawn-source', 'owner-index-watermark', 'anonymous-old-share-404'], widths: [1280, 390] }));
+      return;
+    }
+
+    for (const token of [env.MEMORY_BROWSER_REVIEWER, env.MEMORY_BROWSER_OWNER]) {
+      await enter(page, token);
+      await claim(page);
+      const detail = page.locator('.knowledge-sentence');
+      await detail.locator('blockquote').waitFor();
+      assert.equal(await detail.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 2);
+      await detail.getByRole('button', {name: '查看原文 · 授权 v1', exact: true}).press('Enter');
+      await page.waitForFunction(() => document.activeElement.textContent === '获准原文 · 授权 v1');
+      await detail.getByRole('button', {name: '返回当前段落', exact: true}).press('Enter');
+      await page.waitForFunction(() => document.activeElement.textContent === '查看原文 · 授权 v1');
+      await page.getByLabel('审核理由').fill('Compared with the nominated evidence');
+      await page.getByRole('button', {name: '提交审核决定', exact: true}).press('Enter');
+      const name = token === env.MEMORY_BROWSER_REVIEWER ? 'jamie' : 'taylor';
+      await page.getByText(name + ' · 同意发布', {exact: true}).waitFor();
+    }
+    assert.equal(await page.locator('.knowledge-votes time').count(), 2);
+    await page.getByRole('heading', { name: '检索质量与索引', exact: true }).waitFor();
+    if (env.MEMORY_BROWSER_EVIDENCE) {
+      await page.locator('.knowledge-card').screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'review-desktop.png')});
+    }
+    await enter(page, env.MEMORY_BROWSER_READER);
+    await search(page);
+    const result = page.getByRole('heading', { name: 'Starlight crates are inspected in the north loading bay.' });
+    await result.waitFor();
+    assert.equal(await page.locator('.knowledge-card blockquote').count(), 0);
+    for (const width of [768, 390, 320]) {
+      await page.setViewportSize({width, height: 845});
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow at ${width}`);
+    }
+    await page.getByRole('button', {name: '查看原文 · 授权 v1', exact: true}).press('Enter');
+    await page.locator('.knowledge-card blockquote').filter({ hasText: 'north loading bay' }).waitFor();
+    if (env.MEMORY_BROWSER_EVIDENCE) {
+      await page.locator('.knowledge-card').screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'reader-mobile.png')});
+    }
+    await page.getByRole('button', {name: '返回当前段落', exact: true}).press('Enter');
+    await page.waitForFunction(() => document.activeElement.textContent === '查看原文 · 授权 v1');
     assert.equal(await page.getByRole('heading', { name: '提交带引证的知识草案' }).count(), 0);
     const exportResponse = page.waitForResponse(r => r.url().endsWith('/team-spaces/shop-floor/export'));
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: '按当前权限下载搜索结果' }).click();
     const response = await exportResponse;
     assert.equal(response.status(), 200);
-    assert.equal((await response.json()).hits[0].claim_id, process.env.MEMORY_BROWSER_CLAIM);
+    assert.equal((await response.json()).hits[0].claim_id, env.MEMORY_BROWSER_CLAIM);
     assert.equal((await download).suggestedFilename(), 'shop-floor-knowledge.json');
 
-    await enter(page, process.env.MEMORY_BROWSER_OWNER);
-    await page.getByLabel('知识编号', { exact: true }).fill(process.env.MEMORY_BROWSER_CLAIM);
-    await page.getByRole('button', { name: '读取结论与逐句出处', exact: true }).click();
-    await page.getByText('jamie · approve · Compared with the nominated evidence', { exact: true }).waitFor();
-    await page.getByText('taylor · approve · Compared with the nominated evidence', { exact: true }).waitFor();
-    await page.getByRole('heading', { name: '检索质量与索引', exact: true }).waitFor();
+    await page.getByRole('button', {name: /Returns · triage/}).press('Enter');
+    assert.equal(await result.count(), 0);
+    await search(page);
+    await page.getByText('没有可用的已审核知识。', {exact: true}).waitFor();
+    assert.equal(await page.getByRole('button', {name: '按当前权限下载搜索结果'}).count(), 0);
+    await enter(page, env.MEMORY_BROWSER_AUTHOR);
+    await page.getByLabel('提名编号', {exact: true}).fill(env.MEMORY_BROWSER_NOMINATION);
+    await page.getByRole('button', {name: '预览影响条数', exact: true}).press('Enter');
+    await page.getByText(env.MEMORY_BROWSER_CLAIM, {exact: true}).waitFor();
+    for (const width of [1280, 390]) await readShare(browser, width, 200);
     assert.deepEqual(errors, []);
     process.stdout.write(JSON.stringify({ chromium: browser.version(), checks: [
-      'search-current-scope', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form', 'two-reviewer-receipts', 'maintenance-console'
-    ] }));
+      'search-current-scope', 'switch-purpose-clears-previous-evidence', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form',
+      'keyboard-votes-with-two-accounts', 'timestamped-reviewer-receipts', 'withdrawal-impact-by-claim', 'maintenance-console', 'anonymous-share-before-withdrawal'
+    ], mobile_widths: [768, 390, 320] }));
   } finally {
     await browser.close();
   }

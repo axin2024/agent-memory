@@ -33,4 +33,21 @@ pre { background:#f6f6fc; border:1px solid var(--line); border-radius:5px; paddi
 blockquote { margin:10px 0; padding:6px 12px; border-left:3px solid #ada3cc; color:var(--muted); overflow-wrap:anywhere; }
 output { display:block; position:fixed; bottom:16px; right:3vw; max-width:min(92vw,600px); background:#292643; border-radius:6px; color:white; padding:8px 12px; }
 output:empty { display:none; } output[data-error] { background:#793447; }
-@media(max-width:720px) { #workspace { grid-template-columns:1fr; } nav { display:flex; flex-wrap:wrap; margin:0 0 12px; } nav button { width:auto; } }
+@media(max-width:720px) { #workspace { grid-template-columns:minmax(0,1fr); } nav { display:flex; flex-wrap:wrap; margin:0 0 12px; } nav button { width:auto; } }
+
+.knowledge-workspace { --accent:#1a625b; --line:#d6e0d9; --ink:#202f2d; --muted:#4e6260; color:var(--ink); overflow-wrap:anywhere; }
+.knowledge-workspace > div > .panel { background:#fbfcf9; }
+.knowledge-workspace :is(button,input,select,textarea):focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.knowledge-card { --line:#d6e0d9; }
+.knowledge-sentence { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; margin-block:14px; border-top:1px solid var(--line); padding-top:14px; }
+.knowledge-sentence h3, .knowledge-evidence blockquote { max-width:65ch; }
+.knowledge-evidence { background:#f4f8f5; border-radius:6px; padding:10px; margin-bottom:8px; }
+.knowledge-evidence h4 { margin:0; }
+.knowledge-evidence blockquote { border-color:var(--accent); color:var(--ink); }
+.knowledge-evidence small { display:block; }
+.knowledge-evidence button { margin-top:8px; }
+.knowledge-votes { margin-top:16px; border-top:1px solid var(--line); padding-top:12px; }
+.knowledge-votes div { border:1px solid var(--line); border-radius:6px; margin:8px 0; padding:8px 10px; }
+.knowledge-votes time { color:var(--muted); font-size:14px; }
+.knowledge-lineage ul { border-left:2px solid #a4c2b9; }
+@media (max-width:720px) { .knowledge-sentence { grid-template-columns:minmax(0,1fr); gap:8px; } }
