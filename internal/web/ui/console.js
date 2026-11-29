@@ -112,6 +112,47 @@ function sourcePositionText(source) {
   return `应用 ${source.app} · 会话 ${source.session} · 段落 ${source.external_id}`;
 }
 
+function personalRecall() {
+  const node = panel('查询记忆');
+  const owner = session.who.role === 'owner';
+  const result = el('div', undefined, 'recall-results');
+  const status = el('p', undefined, 'hint');
+  status.setAttribute('role', 'status');
+  let revision = 0;
+  const search = form([['subject', '用户标识', 'text', owner ? session.who.actor : ''], ['purpose', '用途', 'text', 'support'],
+    ['slot', '事实键', 'text', '', true], ['query', '检索词', 'text', '', true],
+    ['time', '历史时点（本地时间）', 'datetime-local', '', true]], '查询记忆', async values => {
+    const request = ++revision;
+    result.replaceChildren();
+    status.textContent = '';
+    const input = {subject: values.subject, purpose: values.purpose, slot: values.slot, query: values.query};
+    if (values.time) input.as_of = iso(values.time);
+    const facts = await api('recall', input).catch(error => {
+      if (node.isConnected && request === revision) throw error;
+    });
+    if (!node.isConnected || request !== revision) return;
+    status.textContent = facts.length ? `找到 ${facts.length} 条记忆` : '没有符合用途和当前授权的记忆。';
+    result.replaceChildren(...facts.map(fact => {
+      const card = el('article', undefined, 'recall-result');
+      const label = `${fact.slot} · R${fact.version}`;
+      card.setAttribute('aria-label', label);
+      const reason = `用途 ${fact.purpose} · 授权与生效时段匹配` + (input.slot ? ' · 事实键匹配' : '') +
+        (input.query ? ' · 检索词命中' : '');
+      card.append(el('h3', label), el('p', fact.value), el('p', reason, 'hint'), el('p', sourcePositionText(fact.source)));
+      if (fact.source.evidence) card.append(el('blockquote', fact.source.evidence));
+      else card.append(el('p', '引用原文当前不可用。', 'hint'));
+      return card;
+    }));
+  });
+  search.addEventListener('input', () => {
+    ++revision;
+    result.replaceChildren();
+    status.textContent = '';
+  });
+  node.append(search, status, result);
+  return node;
+}
+
 function personalSourceLookup(select) {
   const node = panel('按会话和段落查找原文');
   const output = el('div');
@@ -448,16 +489,7 @@ const sections = {
     grid.append(active);
     target.append(grid);
   }],
-  recall: ['召回与解释', target => {
-    const owner = session.who.role === 'owner';
-    target.append(receipt('查询记忆', [['subject','用户标识','text',owner ? session.who.actor : ''],
-      ['purpose','用途','text','support'],['slot','事实键','text','',true],['query','检索词','text','',true],
-      ['time','历史时点（本地时间）','datetime-local','',true]], values => {
-      const body = { subject:values.subject, purpose:values.purpose, slot:values.slot, query:values.query };
-      if (values.time) body.as_of = iso(values.time);
-      return api('recall',body);
-    }));
-  }],
+  recall: ['召回与解释', target => target.append(personalRecall())],
   source: ['应用写入', target => {
     const grid = el('div', undefined, 'grid');
     const source = receipt('登记来源', [['subject','用户标识'],['purpose','用途','text','support'],

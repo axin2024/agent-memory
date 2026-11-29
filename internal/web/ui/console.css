@@ -38,6 +38,10 @@ h2,h3,p { margin:0 0 10px; } h2 { font-size:19px; } h3 { font-size:17px; }
 .candidate-evidence h4 { margin:0 0 .4rem; }
 .candidate-evidence p { margin-bottom:.25rem; }
 .candidate-list { margin-bottom:1.1rem; }
+.recall-results { display:grid; gap:10px; }
+.recall-result { padding:12px; border:1px solid var(--line); border-radius:5px; overflow-wrap:anywhere; }
+.recall-result > :last-child { margin-bottom:0; }
+.panel form + .hint[role=status]:not(:empty) { margin:12px 0; }
 button,input,textarea,select { font:inherit; }
 button { cursor:pointer; border:1px solid var(--accent); background:var(--accent); color:white; padding:6px 11px; border-radius:5px; }
 button:hover { filter:brightness(1.15); } button:disabled { opacity:.55; cursor:wait; }

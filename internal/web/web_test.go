@@ -298,7 +298,7 @@ func TestHTTP(t *testing.T) {
 		preference.Occurred = manual.Occurred
 		request("POST", "/api/source", secondApp, preference, 200)
 		command := exec.CommandContext(ctx, "node", browser)
-		command.Env = append(os.Environ(), "MEMORY_BROWSER_ORIGIN="+server.URL, "MEMORY_BROWSER_OWNER="+owner)
+		command.Env = append(os.Environ(), "MEMORY_BROWSER_ORIGIN="+server.URL, "MEMORY_BROWSER_OWNER="+owner, "MEMORY_BROWSER_APP="+app)
 		output, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("candidate browser checks: %v\n%s", err, output)

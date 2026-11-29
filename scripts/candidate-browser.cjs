@@ -6,6 +6,42 @@ const {join} = require('node:path');
 const {chromium} = require(process.env.MEMORY_TEST_PLAYWRIGHT || 'playwright');
 const env = process.env;
 
+async function verifyPersonalRecall(browser, width, role) {
+  const page = await browser.newPage({viewport: {width, height: 900}});
+  try {
+    page.setDefaultTimeout(5000);
+    await page.goto(env.MEMORY_BROWSER_ORIGIN);
+    await page.getByLabel('访问令牌').fill(role === 'owner' ? env.MEMORY_BROWSER_OWNER : env.MEMORY_BROWSER_APP);
+    await page.getByRole('button', {name: '登录', exact: true}).press('Enter');
+    await page.getByRole('button', {name: '召回与解释', exact: true}).press('Enter');
+    await page.getByLabel('用户标识', {exact: true}).fill('riley');
+    await page.getByLabel('事实键', {exact: true}).fill('notifications');
+    await page.getByLabel('检索词', {exact: true}).fill('sms');
+    const submit = page.getByRole('button', {name: '查询记忆', exact: true});
+    await submit.press('Enter');
+    const hit = page.getByRole('article', {name: 'notifications · R1'});
+    await hit.getByText('用途 support · 授权与生效时段匹配 · 事实键匹配 · 检索词命中', {exact: true}).waitFor();
+    await hit.getByText('应用 assistant · 会话 web-session · 段落 web-source', {exact: true}).waitFor();
+    await hit.locator('blockquote').filter({hasText: 'Remember my notifications as sms.'}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    if (env.MEMORY_TEST_EVIDENCE_DIR) {
+      await mkdir(env.MEMORY_TEST_EVIDENCE_DIR, {recursive: true});
+      await hit.screenshot({path: join(env.MEMORY_TEST_EVIDENCE_DIR, `personal-recall-${role}-${width}.png`)});
+    }
+    await page.getByLabel('用途', {exact: true}).fill('different-purpose');
+    assert.equal(await hit.count(), 0);
+    const queried = page.waitForResponse(response => response.url().endsWith('/api/recall'));
+    await submit.press('Enter');
+    assert.equal((await queried).status(), role === 'owner' ? 200 : 403);
+    if (role === 'owner') await page.getByText('没有符合用途和当前授权的记忆。', {exact: true}).waitFor();
+    else await page.getByText('授权不足或已到期', {exact: true}).waitFor();
+    assert.equal(await hit.count(), 0);
+    console.log(`${width}px ${role} recall matched purpose and exact evidence; changing purpose cleared old results`);
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function verifyCandidates(browser, width) {
   const page = await browser.newPage({viewport: {width, height: 900}});
   const errors = [];
@@ -93,7 +129,7 @@ async function verifyVersionedFact(browser, width) {
     await Promise.all([signIn(page), signIn(stale)]);
     const before = besideVersion(page, 1);
     const beforeStale = besideVersion(stale, 1);
-    await beforeStale.getByText(first, {exact: true}).waitFor();
+    await beforeStale.getByRole('paragraph').filter({hasText: first}).waitFor();
     const oldLink = await share(before, 'R1');
     await readShare(oldLink, 200);
     await reader.getByText(first, {exact: true}).waitFor();
@@ -105,7 +141,7 @@ async function verifyVersionedFact(browser, width) {
     await value.fill(updated);
     await before.getByRole('button', {name: '保存纠正', exact: true}).press('Enter');
     const after = besideVersion(page, 2);
-    await after.getByText(updated, {exact: true}).waitFor();
+    await after.getByRole('paragraph').filter({hasText: updated}).waitFor();
     await readShare(oldLink, 404);
     const denial = stale.waitForResponse(response => new URL(response.url()).pathname === '/api/share');
     await beforeStale.getByRole('button', {name: '分享 R1', exact: true}).press('Enter');
@@ -139,6 +175,7 @@ async function verifyVersionedFact(browser, width) {
 async function run() {
   const browser = await chromium.launch({executablePath: env.MEMORY_TEST_CHROME, headless: true});
   try {
+    for (const [width, role] of [[1280, 'owner'], [390, 'app']]) await verifyPersonalRecall(browser, width, role);
     for (const width of [1280, 390]) {
       await verifyCandidates(browser, width);
       await verifyVersionedFact(browser, width);
