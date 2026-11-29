@@ -88,6 +88,48 @@ func (f teamFixture) search(space, text string) TeamSearchResult {
 	return must(f.t, result, err)
 }
 
+func TestTeamMembershipExpiry(t *testing.T) {
+	ctx, s, db, _, _ := openTest(t, "MEMORY_TEST_TEAM_POLICY_DSN")
+	f := setupTeam(t, ctx, s, "team-deadline")
+	const space = "warehouse"
+	revision := f.space(space, "author")
+	grant := TeamMembership{Actor: f.reader.Actor, Purpose: f.purpose, Role: "reader", CanExport: true, Active: true, PolicyRev: revision}
+	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	grant.ExpiresAt = &deadline
+	preview, err := s.PreviewTeamMembership(ctx, f.admin, space, grant)
+	verify(t, must(t, preview, err).PolicyRev == revision && preview.Space == space, "preview mismatched revision or space")
+	before, err := s.TeamMemberships(ctx, f.admin, space, f.purpose, "maintainer")
+	verify(t, must(t, before, err).PolicyRev == revision && before.Members[0].ExpiresAt == nil, "preview changed the existing grant")
+	_, err = s.TeamMemberships(ctx, f.reader, space, f.purpose, "")
+	verify(t, errors.Is(err, ErrDenied), "reader listed other members: %v", err)
+	_, err = s.TeamMemberships(ctx, f.outsider, space, f.purpose, "")
+	verify(t, errors.Is(err, ErrMissing), "other tenant listed members: %v", err)
+	saved, err := s.SetTeamMembership(ctx, f.admin, space, grant)
+	verify(t, must(t, saved, err).PolicyRev == revision+1, "policy revision did not advance")
+	_, err = s.SetTeamMembership(ctx, f.admin, space, grant)
+	verify(t, errors.Is(err, ErrConflict), "old revision overwrote a grant: %v", err)
+	grant.ExpiresAt, grant.PolicyRev = nil, saved.PolicyRev
+	legacy, err := s.SetTeamMembership(ctx, f.admin, space, grant)
+	verify(t, must(t, legacy, err).ExpiresAt.Equal(deadline), "a legacy request altered the deadline")
+	query := TeamQuery{Purpose: f.purpose, Query: "dispatch", Export: true}
+	_, err = s.SearchTeam(ctx, f.reader, space, query, nil)
+	noError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE team_membership_deadlines SET expires=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND
+		WHERE tenant=? AND space_id=? AND purpose=? AND actor=?`, f.admin.Tenant, space, f.purpose, f.reader.Actor)
+	noError(t, err)
+	_, err = s.SearchTeam(ctx, f.reader, space, query, nil)
+	verify(t, errors.Is(err, ErrMissing), "expired member could export: %v", err)
+	spaces, err := s.TeamSpaces(ctx, f.reader)
+	verify(t, len(must(t, spaces, err)) == 0, "expired space still listed: %+v", spaces)
+	expired, err := s.TeamMemberships(ctx, f.admin, space, f.purpose, "maintainer")
+	verify(t, must(t, expired, err).Members[0].Status == "expired", "administrator did not see expired grant")
+	grant.PolicyRev, grant.ClearExpiry = legacy.PolicyRev, true
+	permanent, err := s.SetTeamMembership(ctx, f.admin, space, grant)
+	verify(t, must(t, permanent, err).ExpiresAt == nil, "explicit removal left a deadline")
+	_, err = s.SearchTeam(ctx, f.reader, space, query, nil)
+	noError(t, err)
+}
+
 func TestTeamLifecycle(t *testing.T) {
 	ctx, s, db, path, key := openTest(t, "MEMORY_TEST_TEAM_DSN")
 	f := setupTeam(t, ctx, s, "team-life")

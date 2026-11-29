@@ -72,4 +72,9 @@ output:empty { display:none; } output[data-error] { background:#793447; }
 .knowledge-votes div { border:1px solid var(--line); border-radius:6px; margin:8px 0; padding:8px 10px; }
 .knowledge-votes time { color:var(--muted); font-size:14px; }
 .knowledge-lineage ul { border-left:2px solid #a4c2b9; }
+.membership-group, .membership-preview:not(:empty) { margin:12px 0; padding:10px; border:1px solid var(--line); border-radius:6px; }
+.membership-group article + article { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+.membership-facts { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 12px; margin:0 0 8px; }
+.membership-facts dt { color:var(--muted); }
+.membership-facts dd { margin:0; }
 @media (max-width:720px) { .knowledge-sentence { grid-template-columns:minmax(0,1fr); gap:8px; } }

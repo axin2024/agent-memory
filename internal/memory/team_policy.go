@@ -28,13 +28,32 @@ type TeamPolicy struct {
 }
 
 type TeamMembership struct {
-	Actor     string `json:"actor"`
-	Purpose   string `json:"purpose"`
-	Role      string `json:"role"`
-	CanExport bool   `json:"can_export"`
-	Active    bool   `json:"active"`
-	PolicyRev uint64 `json:"policy_rev"`
+	Space       string     `json:"space_id,omitempty"`
+	Actor       string     `json:"actor"`
+	Purpose     string     `json:"purpose"`
+	Role        string     `json:"role"`
+	CanExport   bool       `json:"can_export"`
+	Active      bool       `json:"active"`
+	PolicyRev   uint64     `json:"policy_rev"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ClearExpiry bool       `json:"clear_expiry,omitempty"`
 }
+
+type TeamMembershipRow struct {
+	TeamMembership
+	Status string `json:"status"`
+}
+
+type TeamMembershipPage struct {
+	Space     string              `json:"space_id"`
+	Purpose   string              `json:"purpose"`
+	PolicyRev uint64              `json:"policy_rev"`
+	Members   []TeamMembershipRow `json:"members"`
+	NextActor string              `json:"next_actor,omitempty"`
+}
+
+const activeTeamMember = `m.active AND NOT EXISTS(SELECT 1 FROM team_membership_deadlines AS d
+	WHERE (d.tenant,d.space_id,d.purpose,d.actor)=(m.tenant,m.space_id,m.purpose,m.actor) AND d.expires<=UTC_TIMESTAMP(6))`
 
 func teamSpace(ctx context.Context, tx *sql.Tx, who Identity, space string) (TeamSpace, error) {
 	result := TeamSpace{ID: space}
@@ -63,7 +82,7 @@ func teamAccess(ctx context.Context, tx *sql.Tx, who Identity, space, purpose st
 	result.Purpose = purpose
 	err = tx.QueryRowContext(ctx, `SELECT m.role,m.can_export FROM team_memberships m JOIN team_purposes p
 		ON (p.tenant,p.space_id,p.purpose)=(m.tenant,m.space_id,m.purpose) WHERE m.tenant=? AND m.space_id=?
-		AND m.purpose=? AND m.actor=? AND m.active AND p.active`, who.Tenant, space, purpose, who.Actor).
+		AND m.purpose=? AND m.actor=? AND p.active AND `+activeTeamMember, who.Tenant, space, purpose, who.Actor).
 		Scan(&result.Role, &result.CanExport)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrMissing
@@ -129,9 +148,23 @@ func (s *Service) SetTeamPolicy(ctx context.Context, who Identity, space string,
 }
 
 func (s *Service) SetTeamMembership(ctx context.Context, who Identity, space string, in TeamMembership) (TeamMembership, error) {
-	if !validID(in.Actor) || !slices.Contains([]string{"reader", "author", "reviewer", "maintainer"}, in.Role) {
+	return s.changeTeamMembership(ctx, who, space, in, false)
+}
+
+func (s *Service) PreviewTeamMembership(ctx context.Context, who Identity, space string, in TeamMembership) (TeamMembership, error) {
+	return s.changeTeamMembership(ctx, who, space, in, true)
+}
+
+func (s *Service) changeTeamMembership(ctx context.Context, who Identity, space string, in TeamMembership, preview bool) (TeamMembership, error) {
+	if in.ExpiresAt != nil {
+		deadline := in.ExpiresAt.UTC().Truncate(time.Microsecond)
+		in.ExpiresAt = &deadline
+	}
+	if !validID(in.Actor) || !slices.Contains([]string{"reader", "author", "reviewer", "maintainer"}, in.Role) ||
+		in.ExpiresAt != nil && (in.ClearExpiry || in.ExpiresAt.Year() < 1000 || in.ExpiresAt.Year() > 9999 || in.Active && !in.ExpiresAt.After(time.Now())) {
 		return TeamMembership{}, ErrInput
 	}
+	in.Space = space
 	if err := s.lock(ctx); err != nil {
 		return TeamMembership{}, err
 	}
@@ -166,9 +199,33 @@ func (s *Service) SetTeamMembership(ctx context.Context, who Identity, space str
 				return err
 			}
 		}
+		if in.ExpiresAt == nil && !in.ClearExpiry {
+			var deadline time.Time
+			err := tx.QueryRowContext(ctx, `SELECT expires FROM team_membership_deadlines WHERE tenant=? AND space_id=? AND purpose=? AND actor=?`,
+				who.Tenant, space, in.Purpose, in.Actor).Scan(&deadline)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				in.ExpiresAt = &deadline
+			}
+		}
+		if preview {
+			return nil
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO team_memberships VALUES(?,?,?,?,?,?,?)
 			ON DUPLICATE KEY UPDATE role=?,can_export=?,active=?`, who.Tenant, space, in.Purpose, in.Actor,
 			in.Role, in.CanExport, in.Active, in.Role, in.CanExport, in.Active); err != nil {
+			return err
+		}
+		if in.ClearExpiry {
+			_, err = tx.ExecContext(ctx, `DELETE FROM team_membership_deadlines WHERE tenant=? AND space_id=? AND purpose=? AND actor=?`,
+				who.Tenant, space, in.Purpose, in.Actor)
+		} else if in.ExpiresAt != nil {
+			_, err = tx.ExecContext(ctx, `INSERT INTO team_membership_deadlines VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE expires=?`,
+				who.Tenant, space, in.Purpose, in.Actor, *in.ExpiresAt, *in.ExpiresAt)
+		}
+		if err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE team_spaces SET policy_rev=policy_rev+1 WHERE tenant=? AND space_id=?`, who.Tenant, space); err != nil {
@@ -178,6 +235,47 @@ func (s *Service) SetTeamMembership(ctx context.Context, who Identity, space str
 		return event(ctx, tx, who.Tenant, s.scope(who.Tenant, in.Actor), "team-membership", space, "applied", 0)
 	})
 	return in, err
+}
+
+func (s *Service) TeamMemberships(ctx context.Context, who Identity, space, purpose, after string) (TeamMembershipPage, error) {
+	result := TeamMembershipPage{Space: space, Purpose: purpose, Members: []TeamMembershipRow{}}
+	if after != "" && !validID(after) {
+		return result, ErrInput
+	}
+	if err := s.lock(ctx); err != nil {
+		return result, err
+	}
+	defer s.mu.Unlock()
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		access, err := teamAccess(ctx, tx, who, space, purpose, "maintainer")
+		if err != nil {
+			return err
+		}
+		result.PolicyRev = access.PolicyRev
+		const pageSize = 100
+		rows, err := tx.QueryContext(ctx, `SELECT m.actor,m.role,m.can_export,m.active,d.expires,
+			CASE WHEN NOT m.active THEN 'disabled' WHEN d.expires<=UTC_TIMESTAMP(6) THEN 'expired' ELSE 'active' END
+			FROM team_memberships AS m LEFT JOIN team_membership_deadlines AS d
+			USING(tenant,space_id,purpose,actor) WHERE m.tenant=? AND m.space_id=? AND m.purpose=? AND m.actor>?
+			ORDER BY m.actor LIMIT ?`, who.Tenant, space, purpose, after, pageSize+1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if len(result.Members) == pageSize {
+				result.NextActor = result.Members[pageSize-1].Actor
+				break
+			}
+			row := TeamMembershipRow{TeamMembership: TeamMembership{Space: space, Purpose: purpose, PolicyRev: access.PolicyRev}}
+			if err := rows.Scan(&row.Actor, &row.Role, &row.CanExport, &row.Active, &row.ExpiresAt, &row.Status); err != nil {
+				return err
+			}
+			result.Members = append(result.Members, row)
+		}
+		return rows.Err()
+	})
+	return result, err
 }
 
 func (s *Service) TeamSpaces(ctx context.Context, who Identity) ([]TeamSpace, error) {
@@ -193,7 +291,7 @@ func (s *Service) TeamSpaces(ctx context.Context, who Identity) ([]TeamSpace, er
 		rows, err := tx.QueryContext(ctx, `SELECT s.space_id,s.label,s.owner,s.policy_rev,m.purpose,m.role,m.can_export FROM team_spaces s
 			JOIN team_memberships m ON (m.tenant,m.space_id)=(s.tenant,s.space_id) JOIN team_purposes p
 			ON (p.tenant,p.space_id,p.purpose)=(m.tenant,m.space_id,m.purpose)
-			WHERE s.tenant=? AND m.actor=? AND m.active AND p.active ORDER BY s.space_id,m.purpose LIMIT 250`, who.Tenant, who.Actor)
+			WHERE s.tenant=? AND m.actor=? AND p.active AND `+activeTeamMember+` ORDER BY s.space_id,m.purpose LIMIT 250`, who.Tenant, who.Actor)
 		if err != nil {
 			return err
 		}

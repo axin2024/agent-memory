@@ -415,7 +415,7 @@ func (s *Service) VoteTeamClaim(ctx context.Context, who Identity, space, purpos
 			var approvals int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM team_votes v JOIN team_memberships m ON
 				(m.tenant,m.space_id,m.actor)=(v.tenant,v.space_id,v.actor) WHERE v.tenant=? AND v.space_id=? AND v.claim_id=?
-				AND v.decision='approve' AND m.purpose=? AND m.active AND m.role IN ('reviewer','maintainer')`,
+				AND v.decision='approve' AND m.purpose=? AND m.role IN ('reviewer','maintainer') AND `+activeTeamMember,
 				who.Tenant, space, id, purpose).Scan(&approvals); err != nil {
 				return err
 			}

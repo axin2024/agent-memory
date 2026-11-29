@@ -331,6 +331,60 @@ async function checkQualityQueue(page) {
   return { claim_ids: ids, widths: [1280, 390], reindexed: true, assignment: 'jamie', revision_draft: true };
 }
 
+async function checkTeamMembership(page) {
+  await enter(page, env.MEMORY_BROWSER_OWNER);
+  const endpoint = '/api/team-spaces/shop-floor/membership';
+  const find = path => response => new URL(response.url()).pathname === path;
+  const panel = page.getByRole('heading', {name: '成员与导出权限', exact: true}).locator('..');
+  const listing = page.waitForResponse(find(endpoint));
+  await panel.getByRole('button', {name: '读取成员授权', exact: true}).press('Enter');
+  const before = await (await listing).json();
+  const active = panel.getByRole('heading', {name: '持续有效', exact: true}).locator('..');
+  const edit = active.getByRole('button', {name: '编辑 reader', exact: true});
+  await edit.press('Enter');
+  assert.equal(await panel.getByLabel('成员标识').inputValue(), 'reader');
+  assert.equal(await panel.getByLabel('职责').inputValue(), 'reader');
+  await panel.getByLabel('职责').selectOption('reviewer');
+  const deadline = new Date(Math.ceil(Date.now() / 60000) * 60000 + 50 * 60000);
+  const local = new Date(deadline.getTime() - deadline.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  await panel.getByLabel('授权截止时间').fill(local);
+  const preview = page.waitForResponse(find(endpoint + '/preview'));
+  await tabTo(page, panel.getByRole('button', {name: '预览导出范围', exact: true}));
+  await page.keyboard.press('Enter');
+  const draft = await (await preview).json();
+  assert.equal(draft.space_id, 'shop-floor');
+  assert.equal(draft.role, 'reviewer');
+  assert.equal(draft.policy_rev, before.policy_rev);
+  assert.equal(Date.parse(draft.expires_at), deadline.getTime());
+  const previewCard = panel.locator('.membership-preview');
+  const previewHeading = previewCard.getByRole('heading', {name: '拟授予的权限', exact: true});
+  await previewHeading.waitFor();
+  assert.equal(await previewHeading.evaluate(node => document.activeElement === node), true);
+  await previewCard.getByText('当前用途内获准读取的已发布知识及其可引用片段', {exact: true}).waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height: 845});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (env.MEMORY_BROWSER_EVIDENCE) await previewCard.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, `membership-preview-${width}.png`)});
+  }
+  const saved = page.waitForResponse(response => find(endpoint)(response) && response.request().method() === 'PUT');
+  const readback = page.waitForResponse(response => find(endpoint)(response) && response.request().method() === 'GET');
+  await tabTo(page, panel.getByRole('button', {name: '保存已预览的授权', exact: true}));
+  await page.keyboard.press('Enter');
+  const result = await (await saved).json();
+  const current = await (await readback).json();
+  assert.equal(result.policy_rev, before.policy_rev + 1);
+  assert.equal(current.policy_rev, result.policy_rev);
+  const row = current.members.find(member => member.actor === 'reader');
+  assert.equal(row.status, 'active');
+  assert.equal(row.role, 'reviewer');
+  assert.equal(row.expires_at, result.expires_at);
+  const dated = panel.getByRole('heading', {name: '设有截止时间', exact: true}).locator('..');
+  await dated.getByRole('button', {name: '编辑 reader', exact: true}).waitFor();
+  assert.equal(await dated.locator('time').getAttribute('datetime'), result.expires_at);
+  return {space_id: result.space_id, purpose: result.purpose, before: before.policy_rev,
+    policy_rev: result.policy_rev, actor: row.actor, role: row.role, expires_at: row.expires_at, widths: [1280, 390]};
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.MEMORY_TEST_CHROME, headless: true });
   try {
@@ -417,6 +471,7 @@ async function run() {
     await search(page);
     await page.getByText('没有可用的已审核知识。', {exact: true}).waitFor();
     assert.equal(await page.getByRole('button', {name: '按当前权限下载搜索结果'}).count(), 0);
+    const membership = await checkTeamMembership(page);
     await enter(page, env.MEMORY_BROWSER_AUTHOR);
     await page.getByLabel('提名编号', {exact: true}).fill(env.MEMORY_BROWSER_NOMINATION);
     await page.getByRole('button', {name: '预览影响条数', exact: true}).press('Enter');
@@ -457,7 +512,7 @@ async function run() {
     process.stdout.write(JSON.stringify({ chromium: browser.version(), checks: [
       'search-current-scope', 'switch-purpose-clears-previous-evidence', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form',
       'keyboard-votes-with-two-accounts', 'timestamped-reviewer-receipts', 'withdrawal-impact-by-claim', 'maintenance-console', 'anonymous-share-before-withdrawal'
-    ], mobile_widths: [768, 390, 320], consent, personal_forget: personalForget, nomination }));
+    ], mobile_widths: [768, 390, 320], consent, personal_forget: personalForget, nomination, membership }));
   } finally {
     await browser.close();
   }

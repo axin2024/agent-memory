@@ -10,6 +10,7 @@
     withdrawn: '已撤回', superseded: '已替代' };
   const decisions = { approve: '同意发布', reject: '退回', dispute: '标记矛盾' };
   const queueReasons = { 'source-withdrawn': '来源已撤回', 'evidence-expired': '证据已过期', 'evidence-expires-soon': '证据即将到期' };
+  const teamRoles = { reader: '读者', author: '作者', reviewer: '评审人', maintainer: '维护者' };
   const localTime = value => new Date(value).toLocaleString();
 
   function showReceipt(node, data) {
@@ -180,13 +181,10 @@
     node.append(search);
 
     if (space.role === 'maintainer') {
-      node.append(receipt('成员与导出权限', [['actor', '成员标识'], ['role', '职责（reader、author、reviewer 或 maintainer）', 'text', 'reader'],
-        checkbox('can_export', '可以导出当前用途'), checkbox('active', '保留成员访问权', true)], async values => {
-        const result = await api(base + '/membership', { actor: values.actor, purpose: space.purpose, role: values.role,
-          can_export: !!values.can_export, active: !!values.active, policy_rev: space.policy_rev }, 'PUT');
-        space.policy_rev = result.policy_rev;
-        heading.querySelector('p').textContent = [space.space_id, space.purpose, '策略 v' + space.policy_rev, space.role].join(' · ');
-        return result;
+      node.append(teamMembershipPanel(space, revision => {
+        space.policy_rev = revision;
+        heading.querySelector('p').textContent = [space.space_id, space.purpose, '策略 v' + revision, space.role,
+          space.can_export ? '可导出当前用途' : '只在线查看'].join(' · ');
       }));
     }
     if (session.who.role === 'owner' && ['author', 'maintainer'].includes(space.role)) showNomination(node, space);
@@ -215,6 +213,132 @@
       clearReview();
     });
     if (space.role === 'maintainer') showMaintenance(node, space);
+  }
+
+  function teamMembershipPanel(space, updateRevision) {
+    const node = panel('成员与导出权限');
+    const resource = path(space) + '/membership';
+    const rows = el('div');
+    const details = el('div');
+    const result = el('section', undefined, 'membership-preview');
+    let members = [], next = '', readVersion = 0, editVersion = 0, staged, editingMember;
+    const exportScope = member => member.can_export && member.active && (!member.expires_at || Date.parse(member.expires_at) > Date.now())
+      ? '当前用途内获准读取的已发布知识及其可引用片段' : '没有可导出的内容';
+    const deadline = member => {
+      if (!member.expires_at) return el('span', '无预设截止时间');
+      const time = el('time', localTime(member.expires_at));
+      time.dateTime = member.expires_at;
+      return time;
+    };
+    const facts = member => {
+      const list = el('dl', undefined, 'membership-facts');
+      for (const [label, value] of [['成员', member.actor], ['职责', teamRoles[member.role]],
+        ['有效期', deadline(member)], ['导出范围', exportScope(member)]]) {
+        const description = el('dd');
+        description.append(value);
+        list.append(el('dt', label), description);
+      }
+      return list;
+    };
+
+    function edit(member) {
+      invalidate();
+      editingMember = member;
+      controls.elements.actor.value = member.actor;
+      controls.elements.role.value = member.role;
+      controls.elements.expires_at.value = member.expires_at ? date(Date.parse(member.expires_at)) : '';
+      controls.elements.can_export.checked = member.can_export;
+      controls.elements.active.checked = member.active;
+      controls.elements.actor.focus();
+    }
+
+    async function load(after = '') {
+      const request = ++readVersion;
+      const response = await api(resource + purpose(space) + (after ? '&after=' + picker(after) : ''));
+      if (request !== readVersion || !node.isConnected) return;
+      if (after && response.policy_rev !== space.policy_rev) return load();
+      if (response.policy_rev !== space.policy_rev) invalidate();
+      updateRevision(response.policy_rev);
+      members = after ? members.concat(response.members) : response.members;
+      next = response.next_actor;
+      more.hidden = !next;
+      details.textContent = `${space.label} · ${response.space_id} · 用途 ${response.purpose} · 策略 v${response.policy_rev}`;
+      rows.replaceChildren();
+      for (const [group, selects] of [
+        ['设有截止时间', member => member.status === 'active' && member.expires_at],
+        ['持续有效', member => member.status === 'active' && !member.expires_at],
+        ['已过期', member => member.status === 'expired'], ['已停用', member => member.status === 'disabled'],
+      ]) {
+        const items = members.filter(selects);
+        if (!items.length) continue;
+        const section = el('section', undefined, 'membership-group');
+        section.append(el('h3', group));
+        for (const member of items) {
+          const item = el('article');
+          item.append(facts(member));
+          if (member.actor !== space.owner && (space.owner === session.who.actor || member.role !== 'maintainer')) {
+            item.append(button('编辑 ' + member.actor, () => edit(member), true));
+          }
+          section.append(item);
+        }
+        rows.append(section);
+      }
+    }
+
+    function invalidate() {
+      editVersion++;
+      staged = undefined;
+      confirm.hidden = true;
+      result.replaceChildren();
+    }
+    function show(title, member) {
+      const heading = el('h3', title);
+      heading.tabIndex = -1;
+      result.replaceChildren(heading, el('p', `${space.label} · ${member.space_id} · 用途 ${member.purpose} · 策略 v${member.policy_rev}`), facts(member));
+      heading.focus();
+    }
+    const controls = form([['actor', '成员标识'], ['role', '职责'], ['expires_at', '授权截止时间', 'datetime-local', '', true],
+      checkbox('can_export', '允许导出当前用途'), checkbox('active', '成员访问有效', true)], '预览导出范围', async values => {
+      invalidate();
+      const version = editVersion;
+      const body = { actor: values.actor, purpose: space.purpose, role: values.role,
+        can_export: !!values.can_export, active: !!values.active, policy_rev: space.policy_rev };
+      if (values.expires_at) body.expires_at = editingMember?.actor === values.actor && editingMember.expires_at &&
+        values.expires_at === date(Date.parse(editingMember.expires_at)) ? editingMember.expires_at : iso(values.expires_at);
+      else body.clear_expiry = true;
+      const preview = await api(resource + '/preview', body);
+      if (version !== editVersion || !node.isConnected) return;
+      staged = body;
+      confirm.hidden = false;
+      show('拟授予的权限', preview);
+    });
+    const roles = el('select');
+    roles.name = 'role';
+    for (const [role, label] of Object.entries(teamRoles)) {
+      if (role === 'maintainer' && space.owner !== session.who.actor) continue;
+      const option = el('option', label);
+      option.value = role;
+      roles.append(option);
+    }
+    controls.elements.role.replaceWith(roles);
+    controls.addEventListener('input', invalidate);
+    const confirm = button('保存已预览的授权', async () => {
+      if (!staged) return;
+      const version = editVersion;
+      const saved = await api(resource, staged, 'PUT');
+      if (!node.isConnected) return;
+      updateRevision(saved.policy_rev);
+      if (version === editVersion) {
+        invalidate();
+        show('权限已保存', saved);
+      }
+      await load();
+    });
+    confirm.hidden = true;
+    const more = button('更多授权', () => load(next), true);
+    more.hidden = true;
+    node.append(details, button('读取成员授权', () => load(), true), rows, more, controls, result, confirm);
+    return node;
   }
 
   function showNomination(target, space) {

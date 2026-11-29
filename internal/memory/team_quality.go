@@ -70,8 +70,8 @@ func (s *Service) AssignTeamReview(ctx context.Context, who Identity, space, pur
 			return err
 		}
 		var found bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_memberships WHERE tenant=? AND space_id=?
-			AND purpose=? AND actor=? AND role IN ('reviewer','maintainer') AND active)`, who.Tenant, space, purpose, assignee).
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_memberships m WHERE tenant=? AND space_id=?
+			AND purpose=? AND actor=? AND role IN ('reviewer','maintainer') AND `+activeTeamMember+`)`, who.Tenant, space, purpose, assignee).
 			Scan(&found); err != nil || !found {
 			if err != nil {
 				return err

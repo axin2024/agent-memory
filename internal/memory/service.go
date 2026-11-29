@@ -30,7 +30,7 @@ var (
 //go:embed schema/*.sql
 var schema embed.FS
 
-var migrations = []string{"schema/01.sql", "schema/02.sql", "schema/03.sql", "schema/04.sql", "schema/05.sql"}
+var migrations = []string{"schema/01.sql", "schema/02.sql", "schema/03.sql", "schema/04.sql", "schema/05.sql", "schema/06.sql"}
 
 type Service struct {
 	db          *sql.DB

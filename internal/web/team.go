@@ -87,6 +87,14 @@ func (e Endpoint) teamRoutes(mux *http.ServeMux) {
 			return s.SetTeamMembership(r.Context(), who, space(r), in)
 		})
 	})
+	bind("GET "+base+"/membership", func(_ http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
+		return s.TeamMemberships(r.Context(), who, space(r), purpose(r), r.URL.Query().Get("after"))
+	})
+	bind("POST "+base+"/membership/preview", func(w http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
+		return input(w, r, func(in memory.TeamMembership) (any, error) {
+			return s.PreviewTeamMembership(r.Context(), who, space(r), in)
+		})
+	})
 	for _, suffix := range []string{"/nominations", "/nominations/preview"} {
 		bind("POST "+base+suffix, func(w http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
 			return input(w, r, func(in memory.NominationInput) (any, error) {
