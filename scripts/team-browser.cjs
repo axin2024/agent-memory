@@ -27,6 +27,29 @@ async function search(page) {
   await page.getByRole('button', {name: '搜索团队知识', exact: true}).press('Enter');
 }
 
+async function tabTo(page, control) {
+  await control.waitFor();
+  for (let step = 0; step < 32; step++) {
+    if (await control.evaluate(node => node === document.activeElement)) return;
+    await page.keyboard.press('Tab');
+  }
+  assert.fail(`Tab did not reach ${await control.textContent()}`);
+}
+
+async function openEvidence(page, card) {
+  const sourceControl = card.getByRole('button', {name: '查看原文 · 授权 v1', exact: true});
+  await tabTo(page, sourceControl);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement.textContent === '获准原文 · 授权 v1');
+  await card.locator('blockquote').filter({hasText: 'north loading bay'}).waitFor();
+}
+
+async function returnToSentence(page, card) {
+  await tabTo(page, card.getByRole('button', {name: '返回当前段落', exact: true}));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement.textContent === '查看原文 · 授权 v1');
+}
+
 async function readShare(browser, width, expectedStatus) {
   const page = await browser.newPage({viewport: {width, height: 845}});
   try {
@@ -84,12 +107,11 @@ async function run() {
       const detail = page.locator('.knowledge-sentence');
       await detail.locator('blockquote').waitFor();
       assert.equal(await detail.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 2);
-      await detail.getByRole('button', {name: '查看原文 · 授权 v1', exact: true}).press('Enter');
-      await page.waitForFunction(() => document.activeElement.textContent === '获准原文 · 授权 v1');
-      await detail.getByRole('button', {name: '返回当前段落', exact: true}).press('Enter');
-      await page.waitForFunction(() => document.activeElement.textContent === '查看原文 · 授权 v1');
+      await openEvidence(page, detail);
+      await returnToSentence(page, detail);
       await page.getByLabel('审核理由').fill('Compared with the nominated evidence');
-      await page.getByRole('button', {name: '提交审核决定', exact: true}).press('Enter');
+      await tabTo(page, page.getByRole('button', {name: '提交审核决定', exact: true}));
+      await page.keyboard.press('Enter');
       const name = token === env.MEMORY_BROWSER_REVIEWER ? 'jamie' : 'taylor';
       await page.getByText(name + ' · 同意发布', {exact: true}).waitFor();
     }
@@ -99,21 +121,21 @@ async function run() {
       await page.locator('.knowledge-card').screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'review-desktop.png')});
     }
     await enter(page, env.MEMORY_BROWSER_READER);
-    await search(page);
     const result = page.getByRole('heading', { name: 'Starlight crates are inspected in the north loading bay.' });
-    await result.waitFor();
-    assert.equal(await page.locator('.knowledge-card blockquote').count(), 0);
-    for (const width of [768, 390, 320]) {
+    const readerCard = page.locator('.knowledge-card');
+    for (const width of [1280, 768, 390, 320]) {
       await page.setViewportSize({width, height: 845});
+      await search(page);
+      await result.waitFor();
+      assert.equal(await readerCard.locator('blockquote').count(), 0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow at ${width}`);
+      await openEvidence(page, readerCard);
+      if (env.MEMORY_BROWSER_EVIDENCE && (width === 1280 || width === 390)) {
+        const layout = width === 390 ? 'mobile' : 'desktop';
+        await readerCard.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, `reader-${layout}.png`)});
+      }
+      await returnToSentence(page, readerCard);
     }
-    await page.getByRole('button', {name: '查看原文 · 授权 v1', exact: true}).press('Enter');
-    await page.locator('.knowledge-card blockquote').filter({ hasText: 'north loading bay' }).waitFor();
-    if (env.MEMORY_BROWSER_EVIDENCE) {
-      await page.locator('.knowledge-card').screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'reader-mobile.png')});
-    }
-    await page.getByRole('button', {name: '返回当前段落', exact: true}).press('Enter');
-    await page.waitForFunction(() => document.activeElement.textContent === '查看原文 · 授权 v1');
     assert.equal(await page.getByRole('heading', { name: '提交带引证的知识草案' }).count(), 0);
     const exportResponse = page.waitForResponse(r => r.url().endsWith('/team-spaces/shop-floor/export'));
     const download = page.waitForEvent('download');
@@ -146,6 +168,22 @@ async function run() {
           await page.getByRole('heading', {name: 'Starlight crates are inspected in the north loading bay.'}).scrollIntoViewIfNeeded();
         },
         milestones: ['navigation', 'reader authentication', 'team and purpose selected', 'authorized search result visible'],
+        loadedTabs: {
+          prepare: async page => {
+            await openTeamSpace(page, env.MEMORY_BROWSER_READER);
+            await page.locator('#nav [data-section="audit"]').click();
+            await page.locator('#nav [data-section="audit"][aria-current="true"]').waitFor();
+          },
+          switches: [{
+            label: '团队知识 → 操作审计 · 选中反馈',
+            control: '#nav [data-section="audit"]',
+            feedback: '#nav [data-section="audit"][aria-current="true"]',
+            prepare: async page => {
+              await page.locator('#nav [data-section="team"]').click();
+              await page.getByRole('button', {name: /Shop floor · operations/}).waitFor();
+            },
+          }],
+        },
       });
     }
     assert.deepEqual(errors, []);
