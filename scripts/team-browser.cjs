@@ -287,12 +287,62 @@ async function checkNomination(page) {
     nomination_id: saved.nomination_id, withdrawal_watermark: receipt.watermark};
 }
 
+async function checkQualityQueue(page) {
+  const ids = JSON.parse(env.MEMORY_BROWSER_QUALITY);
+  await enter(page, env.MEMORY_BROWSER_OWNER);
+  const queue = page.getByRole('heading', { name: '知识版本与评审', exact: true }).locator('..');
+  const load = queue.getByRole('button', { name: '读取质量评审队列', exact: true });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height: 845});
+    await load.press('Enter');
+    const groups = [
+      ['来源已撤回', 'quality-lost', ids.lost],
+      ['证据已过期', 'quality-expired', ids.expired],
+    ];
+    for (const [reason, topic, id] of groups) {
+      const group = queue.getByRole('heading', { name: reason, exact: true }).locator('..');
+      const open = group.getByRole('button', { name: topic, exact: true });
+      await tabTo(page, open);
+      await page.keyboard.press('Enter');
+      const card = queue.locator('.knowledge-card');
+      await card.getByText('版本 1 · ' + id, { exact: true }).waitFor();
+      await card.getByText(reason, { exact: true }).waitFor();
+      assert.equal(await card.locator('blockquote').count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (topic === 'quality-lost') {
+        const back = card.getByRole('button', { name: '返回队列中的当前条目', exact: true });
+        await tabTo(page, back);
+        await page.keyboard.press('Enter');
+        assert.ok(await open.evaluate(node => node === document.activeElement));
+      }
+    }
+    if (width === 390) {
+      await queue.getByLabel('审核人标识').fill('jamie');
+      await queue.getByRole('button', { name: '保存复查负责人', exact: true }).press('Enter');
+      await queue.getByText('已分派给 jamie', { exact: true }).waitFor();
+      await queue.getByText(/复查负责人 jamie/).waitFor();
+      if (env.MEMORY_BROWSER_EVIDENCE) await queue.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'quality-390.png')});
+      await queue.getByRole('button', { name: '基于此版本拟稿', exact: true }).press('Enter');
+      assert.equal(await page.getByLabel('上一版本编号').inputValue(), ids.expired);
+      assert.equal(await page.getByLabel('主题标识').inputValue(), 'quality-expired');
+      assert.equal(await page.getByLabel('草案句子（JSON）').inputValue(), '[]');
+    }
+  }
+  return { claim_ids: ids, widths: [1280, 390], reindexed: true, assignment: 'jamie', revision_draft: true };
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.MEMORY_TEST_CHROME, headless: true });
   try {
     const page = await browser.newPage({viewport: {width: 1280, height: 845}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    if (env.MEMORY_BROWSER_QUALITY) {
+      const result = await checkQualityQueue(page);
+      assert.deepEqual(errors, []);
+      process.stdout.write(JSON.stringify(result));
+      return;
+    }
     if (env.MEMORY_BROWSER_WITHDRAWAL) {
       await enter(page, env.MEMORY_BROWSER_READER);
       for (const width of [1280, 390]) {

@@ -275,6 +275,9 @@ func teamClaimView(ctx context.Context, tx *sql.Tx, tenant, space, purpose, id s
 		return result, nil
 	}
 	if result.State == "withdrawn" || !result.Expires.After(now) {
+		if result.State != "withdrawn" {
+			result.ReviewReason = "evidence-expired"
+		}
 		result.State, result.Applicability = "withdrawn", ""
 		return result, nil
 	}

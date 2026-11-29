@@ -213,6 +213,61 @@ func TestTeamLifecycle(t *testing.T) {
 		"models": "one replay fixture; manual operations otherwise", "withdrawn_sources_returned": 0, "restore_leaks": 0})
 }
 
+func TestTeamQualityQueue(t *testing.T) {
+	ctx, s, db, _, _ := openTest(t, "MEMORY_TEST_TEAM_QUALITY_DSN")
+	f := setupTeam(t, ctx, s, "team-quality")
+	const space = "quality"
+	f.space(space, "author")
+	f.space("outside", "author")
+	name := "Quality reports arrive before the daily review."
+	retained := f.nominate(space, f.author, "retained", name, false)
+	revoked := f.nominate(space, f.author, "revoked", "Log the sample at station C.", false)
+	multiple := f.draft("lost-source", "sample review", "", retained)
+	multiple.NominationIDs = append(multiple.NominationIDs, revoked.ID)
+	multiple.GrantRevisions = append(multiple.GrantRevisions, revoked.GrantRev)
+	multiple.Sentences = append(multiple.Sentences, revoked.Excerpt)
+	multiple.EvidenceSpans = append(multiple.EvidenceSpans, EvidenceSpan{Sentence: 1, Nomination: revoked.ID, Start: revoked.Start, End: revoked.End})
+	lost := f.publish(f.create(space, "lost", f.author, multiple))
+	fullyLost := f.publish(f.create(space, "fully-lost", f.author, f.draft("fully-lost", "sample review", "", revoked)))
+	expired := f.publish(f.create(space, "expired", f.author, f.draft("expired-source", "sample review", "", retained)))
+	_, err := s.WithdrawTeamNomination(ctx, f.author, revoked.ID, "withdraw-quality-source")
+	noError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE team_claims SET expires=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant=? AND claim_id IN (?,?)`,
+		f.admin.Tenant, expired.ID, lost.ID)
+	noError(t, err)
+
+	check := func(wantOwner string) {
+		t.Helper()
+		items, err := s.TeamQueue(ctx, f.reviewer, space, f.purpose)
+		queue := must(t, items, err)
+		verify(t, len(queue) == 2, "expected only actionable queue records, got %+v; fully withdrawn %s", queue, fullyLost.ID)
+		expect := map[string]string{lost.ID: "source-withdrawn", expired.ID: "evidence-expired"}
+		for _, item := range queue {
+			verify(t, item.Reason == expect[item.ID], "unexpected reason for item: %+v", item)
+			delete(expect, item.ID)
+			if item.ID == expired.ID {
+				verify(t, item.Owner == wantOwner, "read-back assignment was %+v", item)
+			}
+			claim, err := s.TeamClaim(ctx, f.reviewer, space, f.purpose, item.ID)
+			view := must(t, claim, err)
+			verify(t, view.State == "withdrawn" && view.ReviewReason == item.Reason && len(view.Citations) == 0 && len(view.Sentences) == 0,
+				"withdrawn detail did not match its queue reason or retained source text: %+v", view)
+		}
+	}
+	check("")
+	_, err = s.ReindexTeam(ctx, f.admin, space, f.purpose, nil)
+	noError(t, err)
+	check("")
+	err = s.AssignTeamReview(ctx, f.reviewer, space, f.purpose, expired.ID, f.reviewer.Actor)
+	verify(t, errors.Is(err, ErrDenied), "reviewer was able to change assignment: %v", err)
+	noError(t, s.AssignTeamReview(ctx, f.admin, space, f.purpose, expired.ID, f.reviewer.Actor))
+	check(f.reviewer.Actor)
+	items, err := s.TeamQueue(ctx, f.reviewer, "outside", f.purpose)
+	verify(t, len(must(t, items, err)) == 0, "another team could read queue items: %+v", items)
+	_, err = s.TeamQueue(ctx, f.reader, space, f.purpose)
+	verify(t, errors.Is(err, ErrDenied), "reader could see queue items: %v", err)
+}
+
 func writeTeamArtifact(t *testing.T, name string, value any) {
 	t.Helper()
 	folder := strings.TrimSpace(os.Getenv("MEMORY_TEAM_EVIDENCE"))

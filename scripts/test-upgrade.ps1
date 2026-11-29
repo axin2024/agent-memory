@@ -53,6 +53,29 @@ function Invoke-API($Method, $Path, $Token, $Payload, [int]$Status = 200, [strin
     $response.Content | ConvertFrom-Json -AsHashtable -NoEnumerate
 }
 
+function Add-QualityNomination($Token, [string]$Identity, [string]$Text) {
+    $savedSource = Invoke-API Post source $Token @{subject='casey';purpose='personal';session='quality';external_id=$Identity;
+        kind='user';occurred=[datetime]::UtcNow.AddSeconds(-10).ToString('o');statement=$Text}
+    $nomination = Invoke-API Post 'team-spaces/shop-floor/nominations' $Token @{purpose='operations';source=$savedSource.source;
+        grant_rev=1;start=0;end=$Text.Length;expires_at=[datetime]::UtcNow.AddMinutes(30).ToString('o');allow_model=$false}
+    @{text=$Text; id=$nomination.nomination_id}
+}
+
+function Add-QualityClaim($AuthorToken, $ReviewerToken, $OwnerToken, [string]$Topic, [hashtable[]]$Nominations) {
+    $spans = for ($i=0; $i -lt $Nominations.Count; $i++) {
+        @{nomination_id=$Nominations[$i].id;sentence=$i;start=0;end=$Nominations[$i].text.Length}
+    }
+    $request = @{purpose='operations';topic=$Topic;applicability='inspections';valid_from=[datetime]::UtcNow.AddSeconds(-5).ToString('o');
+        nomination_ids=@($Nominations.id);grant_revisions=@(foreach ($item in $Nominations) { 1 });
+        sentences=@($Nominations.text);evidence_spans=@($spans)}
+    $created = Invoke-API Post 'team-spaces/shop-floor/claims' $AuthorToken $request 201 $Topic
+    foreach ($token in @($ReviewerToken,$OwnerToken)) {
+        $null = Invoke-API Post "team-spaces/shop-floor/claims/$($created.claim_id)/votes?purpose=operations" $token @{
+            claim_rev=1;decision='approve';reason='Compared with the authorized source'}
+    }
+    $created.claim_id
+}
+
 try {
     $env:MEMORY_MODEL_URL = ''
     $env:MEMORY_KEY_FILE = Join-Path $Fixture 'memory.key'
@@ -186,6 +209,23 @@ try {
             if ($LASTEXITCODE) { throw 'Team workbench browser checks failed after withdrawal.' }
             $browserProof.withdrawal = $afterBrowser | ConvertFrom-Json -AsHashtable
         } finally { Remove-Item Env:MEMORY_BROWSER_WITHDRAWAL }
+    }
+    if ($browserProof -and $env:MEMORY_TEST_QUALITY_BROWSER) {
+        $retained = Add-QualityNomination $author 'quality-retained' 'Inspect the open crates at station B.'
+        $removed = Add-QualityNomination $author 'quality-removed' 'File the tally with the shift supervisor.'
+        $lostID = Add-QualityClaim $author $reviewer $owner 'quality-lost' @($retained,$removed)
+        $expiredID = Add-QualityClaim $author $reviewer $owner 'quality-expired' @($retained)
+        $null = Invoke-API Post "team-nominations/$($removed.id)/withdraw" $author $null 200 'withdraw-quality-browser'
+        if ($expiredID -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid fixture claim identifier.' }
+        & $mysql @connection --database=memory_before "--execute=UPDATE team_claims SET expires=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant='upgrade' AND claim_id='$expiredID'"
+        if ($LASTEXITCODE) { throw 'Could not age the disposable quality fixture.' }
+        $null = Invoke-API Post 'team-spaces/shop-floor/reindex?purpose=operations' $owner @{}
+        $env:MEMORY_BROWSER_QUALITY = @{lost=$lostID;expired=$expiredID} | ConvertTo-Json -Compress
+        try {
+            $qualityBrowser = & node $env:MEMORY_TEST_BROWSER_SCRIPT
+            if ($LASTEXITCODE) { throw 'Quality review queue browser checks failed.' }
+            $browserProof.quality = $qualityBrowser | ConvertFrom-Json -AsHashtable
+        } finally { Remove-Item Env:MEMORY_BROWSER_QUALITY }
     }
     $replay = Invoke-API Post source $first $source
     if (!$written.source -or !$replay.replayed -or $replay.source -cne $written.source) {

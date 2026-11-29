@@ -9,6 +9,7 @@
   const states = { awaiting_review: '待双人审核', published: '已发布', rejected: '已退回', disputed: '待处理冲突',
     withdrawn: '已撤回', superseded: '已替代' };
   const decisions = { approve: '同意发布', reject: '退回', dispute: '标记矛盾' };
+  const queueReasons = { 'source-withdrawn': '来源已撤回', 'evidence-expired': '证据已过期', 'evidence-expires-soon': '证据即将到期' };
   const localTime = value => new Date(value).toLocaleString();
 
   function showReceipt(node, data) {
@@ -22,6 +23,7 @@
     node.append(el('p', '版本 ' + claim.claim_rev + ' · ' + claim.claim_id, 'hint'));
     if (claim.applicability) node.append(el('p', '适用范围 · ' + claim.applicability));
     if (!claim.sentences?.length) {
+      if (queueReasons[claim.review_reason]) node.append(el('p', queueReasons[claim.review_reason]));
       node.append(el('p', claim.review_state === 'superseded' ? '此结论已有后续版本。' : '当前条件下无法访问原结论与证据。'));
       return node;
     }
@@ -188,8 +190,9 @@
       }));
     }
     if (session.who.role === 'owner' && ['author', 'maintainer'].includes(space.role)) showNomination(node, space);
+    let draft;
     if (['author', 'maintainer'].includes(space.role)) {
-      node.append(receipt('提交带引证的知识草案', [
+      draft = receipt('提交带引证的知识草案', [
         ['key', '请求键', 'text', key()], ['topic', '主题标识'], ['applicability', '适用条件'],
         ['valid_from', '生效时间', 'datetime-local', date(Date.now() - 60000)], ['supersedes', '上一版本编号', 'text', '', true],
         ['nominations', '提名编号和授权版本（JSON）', 'area', '[{"id":"","revision":1}]'],
@@ -202,9 +205,10 @@
           sentences: JSON.parse(values.sentences), evidence_spans: JSON.parse(values.spans), use_model: !!values.use_model };
         if (values.supersedes) body.supersedes = values.supersedes;
         return api(base + '/claims', body, 'POST', keyHeader(values.key));
-      }));
+      });
+      node.append(draft);
     }
-    const clearReview = showReview(node, space);
+    const clearReview = showReview(node, space, draft);
     if (session.who.role === 'owner') showWithdrawal(node, () => {
       searchRequest++;
       answers.replaceChildren();
@@ -283,7 +287,7 @@
     target.append(personal, lookup, proposal);
   }
 
-  function showReview(target, space) {
+  function showReview(target, space, draft) {
     const area = panel('知识版本与评审');
     const details = el('div');
     const queue = el('div');
@@ -291,13 +295,17 @@
     const suffix = purpose(space);
     const reviewer = ['reviewer', 'maintainer'].includes(space.role);
     let selected = 0;
-    const show = async id => {
+    let queueLoaded = false;
+    let queueRequest = 0;
+    const queueEntries = new Map();
+    const show = async (id, fromQueue = false) => {
       const request = ++selected;
       details.replaceChildren();
       const current = await api(base + '/claims/' + picker(id) + suffix);
       if (!area.isConnected || request !== selected) return;
       const card = claimCard(current, space, reviewer);
       details.replaceChildren(card);
+      if (fromQueue) card.append(button('返回队列中的当前条目', () => queueEntries.get(id)?.focus(), true));
       if (reviewer && current.review_state === 'awaiting_review' && current.author !== session.who.actor &&
           !current.review_votes.some(vote => vote.actor === session.who.actor)) {
         const review = panel('提交独立审核');
@@ -315,17 +323,43 @@
         review.append(ballot);
         card.append(review);
       }
-      if (space.role === 'maintainer') card.append(receipt('分派复查', [['assignee', '审核人标识']],
-        fields => api(base + '/claims/' + picker(id) + '/assignment' + suffix, fields)));
+      if (draft && ['published', 'disputed', 'withdrawn'].includes(current.review_state)) {
+        card.append(button('基于此版本拟稿', () => {
+          const controls = draft.querySelector('form');
+          controls.reset();
+          controls.elements.key.value = key();
+          controls.elements.valid_from.value = date(Date.now() - 60000);
+          controls.elements.topic.value = current.topic;
+          controls.elements.supersedes.value = current.claim_id;
+          controls.elements.applicability.value = current.applicability ?? '';
+          controls.elements.nominations.focus();
+          draft.querySelector('pre').hidden = true;
+        }, true));
+      }
+      if (space.role === 'maintainer') {
+        const section = panel('分派复查');
+        const status = el('p');
+        status.setAttribute('role', 'status');
+        section.append(form([['assignee', '审核人标识']], '保存复查负责人', async fields => {
+          await api(base + '/claims/' + picker(id) + '/assignment' + suffix, fields);
+          status.textContent = '已分派给 ' + fields.assignee;
+          if (queueLoaded) await loadQueue();
+        }), status);
+        card.append(section);
+      }
       focusHeading(card);
     };
     area.append(form([['id', '知识编号']], '读取结论与逐句出处', fields => show(fields.id)));
-    if (reviewer) area.append(button('读取待审、争议和临期项目', async () => {
+    async function loadQueue() {
+      const request = ++queueRequest;
+      queueLoaded = true;
       const values = await api(base + '/review-queue' + suffix);
-      if (!area.isConnected) return;
+      if (!area.isConnected || request !== queueRequest) return;
       queue.replaceChildren();
+      queueEntries.clear();
       const groups = [
-        ['来源已撤回或到期', item => ['source-withdrawn', 'evidence-expired'].includes(item.review_reason)],
+        ['来源已撤回', item => item.review_reason === 'source-withdrawn'],
+        ['证据已过期', item => item.review_reason === 'evidence-expired'],
         ['结论有冲突', item => item.review_state === 'disputed'],
         ['来源即将到期', item => item.review_reason === 'evidence-expires-soon'],
         ['待处理评审', () => true],
@@ -335,19 +369,29 @@
         const items = [...remaining].filter(match);
         if (!items.length) continue;
         const group = panel(title);
+        const list = el('ul', undefined, 'review-queue');
         for (const item of items) {
           remaining.delete(item);
-          group.append(button([item.topic, item.review_owner].filter(Boolean).join(' · '), () => show(item.claim_id), true),
-            el('small', '证据到期 · ' + localTime(item.expires_at)));
+          const row = el('li');
+          const link = button(item.topic, () => show(item.claim_id, true), true);
+          queueEntries.set(item.claim_id, link);
+          row.append(link,
+            el('small', ['证据截止 ' + localTime(item.expires_at), item.review_owner ? '复查负责人 ' + item.review_owner : '待分派'].join(' · ')));
+          list.append(row);
         }
+        group.append(list);
         queue.append(group);
       }
       if (!values.length) queue.append(el('p', '当前没有待处理项目。'));
-    }, true));
+    }
+    if (reviewer) area.append(button('读取质量评审队列', loadQueue, true));
     area.append(queue, details);
     target.append(area);
     return () => {
       selected++;
+      queueRequest++;
+      queueLoaded = false;
+      queueEntries.clear();
       details.replaceChildren();
       queue.replaceChildren();
     };

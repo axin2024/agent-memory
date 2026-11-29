@@ -68,13 +68,13 @@ function form(fields, title, run) {
     const label = el('label', text, type === 'checkbox' ? 'choice' : undefined);
     const input = el(type === 'area' ? 'textarea' : 'input');
     input.name = name;
-    input.value = preset;
     if (type === 'checkbox') {
       input.type = type;
-      input.checked = Boolean(preset);
+      input.defaultChecked = Boolean(preset);
       label.prepend(input);
     } else {
       if (type !== 'area') input.type = type;
+      input.defaultValue = preset;
       input.required = !optional;
       label.append(input);
     }

@@ -19,6 +19,9 @@ type TeamQueueItem struct {
 	Expires time.Time `json:"expires_at"`
 }
 
+const teamQueueCondition = `(review_queue OR (review_state='published' AND expires<=UTC_TIMESTAMP(6)+INTERVAL 7 DAY)
+	OR (review_state='withdrawn' AND review_reason='evidence-expired'))`
+
 func (s *Service) TeamQueue(ctx context.Context, who Identity, space, purpose string) ([]TeamQueueItem, error) {
 	items := []TeamQueueItem{}
 	if err := s.lock(ctx); err != nil {
@@ -30,11 +33,14 @@ func (s *Service) TeamQueue(ctx context.Context, who Identity, space, purpose st
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT claim_id,topic,review_state,
-			CASE WHEN expires<=UTC_TIMESTAMP(6) THEN 'evidence-expired' WHEN review_state='published' AND
+			CASE WHEN review_reason='source-withdrawn' THEN 'source-withdrawn'
+			WHEN expires<=UTC_TIMESTAMP(6) THEN 'evidence-expired' WHEN review_state='published' AND
 			expires<=UTC_TIMESTAMP(6)+INTERVAL 7 DAY THEN 'evidence-expires-soon' ELSE COALESCE(NULLIF(review_reason,''),'awaiting-votes') END,
 			COALESCE(review_owner,''),expires FROM team_claims WHERE tenant=? AND space_id=? AND purpose=?
-			AND (review_queue OR (review_state='published' AND expires<=UTC_TIMESTAMP(6)+INTERVAL 7 DAY))
-			ORDER BY expires,claim_id LIMIT 200`, who.Tenant, space, purpose)
+			AND `+teamQueueCondition+`
+			ORDER BY CASE WHEN review_reason='source-withdrawn' OR review_state='disputed' OR expires<=UTC_TIMESTAMP(6) THEN 0
+			WHEN review_state='published' THEN 1 ELSE 2 END,
+			CASE WHEN expires<=UTC_TIMESTAMP(6) THEN expires END DESC,expires,claim_id LIMIT 200`, who.Tenant, space, purpose)
 		if err != nil {
 			return err
 		}
@@ -73,7 +79,7 @@ func (s *Service) AssignTeamReview(ctx context.Context, who Identity, space, pur
 			return ErrMissing
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE team_claims SET review_owner=?,review_queue=TRUE WHERE tenant=? AND space_id=?
-			AND purpose=? AND claim_id=? AND (review_queue OR (review_state='published' AND expires<=UTC_TIMESTAMP(6)+INTERVAL 7 DAY))`,
+			AND purpose=? AND claim_id=? AND `+teamQueueCondition,
 			assignee, who.Tenant, space, purpose, id)
 		if err != nil {
 			return err
