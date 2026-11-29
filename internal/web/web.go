@@ -153,7 +153,6 @@ type operation struct {
 	App     string `json:"app"`
 	Purpose string `json:"purpose"`
 	Token   string `json:"token"`
-	Minutes int    `json:"minutes"`
 }
 type extractionRequest struct {
 	Subject string `json:"subject"`
@@ -319,7 +318,7 @@ func (e Endpoint) api(w http.ResponseWriter, r *http.Request) {
 			return s.Forget(ctx, who, in.Slot, in.Key)
 		})
 	case "POST /api/share":
-		body, err = input(w, r, func(in operation) (any, error) { return s.CreateShare(ctx, who, in.Slot, in.Purpose, in.Minutes) })
+		body, err = input(w, r, func(in memory.ShareRequest) (any, error) { return s.CreateShare(ctx, who, in) })
 	case "POST /api/share/revoke":
 		body, err = input(w, r, func(in operation) (any, error) { return s.RevokeShare(ctx, who, in.Token, in.Key) })
 	case "PUT /api/policy":

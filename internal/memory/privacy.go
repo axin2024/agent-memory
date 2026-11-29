@@ -10,6 +10,7 @@ import (
 type Share struct {
 	Token   string    `json:"token"`
 	Expires time.Time `json:"expires"`
+	Version uint64    `json:"version"`
 }
 
 type SharedFact struct {
@@ -18,11 +19,19 @@ type SharedFact struct {
 	Version uint64 `json:"version"`
 }
 
-func (s *Service) CreateShare(ctx context.Context, who Identity, slot, purpose string, minutes int) (Share, error) {
+type ShareRequest struct {
+	Slot     string  `json:"slot"`
+	Purpose  string  `json:"purpose"`
+	Minutes  int     `json:"minutes"`
+	Expected *uint64 `json:"expected_version,omitempty"`
+}
+
+func (s *Service) CreateShare(ctx context.Context, who Identity, in ShareRequest) (Share, error) {
 	if who.Role != "owner" {
 		return Share{}, ErrDenied
 	}
-	if !validID(slot) || !validID(purpose) || minutes < 1 || minutes > 1440 {
+	if !validID(in.Slot) || !validID(in.Purpose) || in.Minutes < 1 || in.Minutes > 1440 ||
+		(in.Expected != nil && *in.Expected == 0) {
 		return Share{}, ErrInput
 	}
 	if err := s.lock(ctx); err != nil {
@@ -30,24 +39,27 @@ func (s *Service) CreateShare(ctx context.Context, who Identity, slot, purpose s
 	}
 	defer s.mu.Unlock()
 	scope := s.scope(who.Tenant, who.Actor)
-	result := Share{Token: randomID(32), Expires: time.Now().UTC().Truncate(time.Microsecond).Add(time.Duration(minutes) * time.Minute)}
+	result := Share{Token: randomID(32), Expires: time.Now().UTC().Truncate(time.Microsecond).Add(time.Duration(in.Minutes) * time.Minute)}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if err := authorize(ctx, tx, who); err != nil {
 			return err
 		}
-		label := s.slot(scope, slot)
-		var version uint64
+		label := s.slot(scope, in.Slot)
 		err := tx.QueryRowContext(ctx, `SELECT version FROM facts WHERE scope_hash=? AND slot_hash=? AND purpose=?
-			AND replaced IS NULL AND expires>UTC_TIMESTAMP(6)`, scope, label, purpose).Scan(&version)
+			AND replaced IS NULL AND effective<=UTC_TIMESTAMP(6) AND expires>UTC_TIMESTAMP(6) FOR UPDATE`,
+			scope, label, in.Purpose).Scan(&result.Version)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrMissing
 		}
 		if err != nil {
 			return err
 		}
+		if in.Expected != nil && *in.Expected != result.Version {
+			return ErrConflict
+		}
 		digest := hash(result.Token)
 		_, err = tx.ExecContext(ctx, "INSERT INTO shares SELECT ?,scope_hash,?,?,epoch,?,? FROM subjects WHERE scope_hash=?",
-			digest, label, purpose, version, result.Expires, scope)
+			digest, label, in.Purpose, result.Version, result.Expires, scope)
 		if err != nil {
 			return err
 		}

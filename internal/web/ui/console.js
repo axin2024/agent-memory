@@ -2,6 +2,7 @@
 
 const get = selector => document.querySelector(selector);
 const session = { token: '', who: null, section: '', generation: 0 };
+const personalLinks = new Map();
 const labels = { 'invalid-input':'请核对字段与格式', 'access-denied':'授权不足或已到期', missing:'记录当前不可用',
   conflict:'当前版本发生变化或请求有冲突', forgotten:'来源已被遗忘水位拦截', 'recovery-required':'服务需要先完成恢复检查',
   'model-unavailable':'模型暂时无法提供有效输出', internal:'服务处理失败' };
@@ -197,6 +198,81 @@ function personalForget(statusInput) {
   return node;
 }
 
+const factVersion = fact => JSON.stringify([fact.slot, fact.purpose, fact.version]);
+
+function personalFactCard(fact) {
+  const version = 'R' + fact.version;
+  const identity = factVersion(fact);
+  const card = panel(fact.slot + ' · ' + version);
+  card.append(el('p', fact.value), el('small', fact.purpose + ' · ' + sourcePositionText(fact.source)));
+  if (fact.source.evidence) card.append(el('blockquote', fact.source.evidence));
+
+  const links = el('div', undefined, 'fact-links');
+  function showLink(share) {
+    const row = el('div', undefined, 'fact-link');
+    const field = el('input');
+    field.value = location.origin + '/share#' + share.token;
+    field.readOnly = true;
+    field.setAttribute('aria-label', version + ' 分享链接');
+    const state = el('small', version + ' · ' + new Date(share.expires).toLocaleString('zh-CN') + ' 到期');
+    const revoke = button('撤回 ' + version + ' 链接', async () => {
+      await api('share/revoke', { token:share.token, key:key() });
+      personalLinks.get(identity)?.delete(share.token);
+      state.textContent = version + ' 分享已撤回';
+      if (document.activeElement === document.body && card.isConnected) openShare.focus();
+      field.remove();
+      revoke.remove();
+      notify(state.textContent);
+    }, true);
+    row.append(state, field, revoke);
+    links.append(row);
+  }
+  for (const share of personalLinks.get(identity)?.values() ?? []) {
+    if (Date.parse(share.expires) > Date.now()) showLink(share);
+  }
+
+  const editor = form([['value', version + ' 的新内容', 'area', fact.value]], '保存纠正', async ({ value }) => {
+    const updated = value.trim();
+    if (updated === fact.value) {
+      editor.hidden = true;
+      correct.focus();
+      return;
+    }
+    const result = await api('edit', {
+      slot:fact.slot, value:updated, purpose:fact.purpose, key:key(), expected_version:fact.version,
+    });
+    personalLinks.delete(identity);
+    if (card.isConnected) {
+      await switchTo('facts');
+      notify(version + ' 已纠正为 R' + result.version);
+    }
+  });
+  const value = editor.querySelector('textarea');
+  value.maxLength = 240;
+  editor.hidden = true;
+  const correct = button('纠正 ' + version, () => {
+    editor.hidden = false;
+    value.focus();
+  });
+  editor.append(button('取消纠正', () => {
+    value.value = fact.value;
+    editor.hidden = true;
+    correct.focus();
+  }, true));
+  const openShare = button('分享 ' + version, async () => {
+    const share = await api('share', {
+      slot:fact.slot, purpose:fact.purpose, minutes:20, expected_version:fact.version,
+    });
+    if (!personalLinks.has(identity)) personalLinks.set(identity, new Map());
+    personalLinks.get(identity).set(share.token, share);
+    if (card.isConnected) showLink(share);
+  }, true);
+  const actions = el('div', undefined, 'actions');
+  actions.append(correct, openShare);
+  card.append(actions, editor, links);
+  return card;
+}
+
 const sections = {
   facts: ['当前记忆', async target => {
     const data = await api('export');
@@ -212,36 +288,9 @@ const sections = {
     }));
     target.append(bar);
     const cards = el('div', undefined, 'grid');
-    for (const fact of data.facts) {
-      const card = panel(fact.slot + ' · R' + fact.version);
-      card.append(el('p', fact.value), el('small', fact.purpose + ' · ' + sourcePositionText(fact.source)));
-      if (fact.source.evidence) card.append(el('blockquote', fact.source.evidence));
-      const actions = el('div', undefined, 'actions');
-      actions.append(button('纠正', async () => {
-        const value = window.prompt('新的记忆内容', fact.value);
-        if (value?.trim() && value !== fact.value) {
-          await api('edit', { slot:fact.slot, value:value.trim(), purpose:fact.purpose, key:key(), expected_version:fact.version });
-          await switchTo('facts');
-        }
-      }), button('分享此版本', async () => {
-        const share = await api('share', { slot:fact.slot, purpose:fact.purpose, minutes:20 });
-        const url = location.origin + '/share#' + share.token;
-        if (!card.isConnected) return;
-        const row = el('div');
-        const field = el('input');
-        field.value = url;
-        field.readOnly = true;
-        field.setAttribute('aria-label', '20 分钟分享链接');
-        row.append(field, button('撤回此链接', async () => {
-          await api('share/revoke', { token:share.token, key:key() });
-          row.remove();
-          notify('分享已撤回');
-        }, true));
-        card.append(row);
-      }, true));
-      card.append(actions);
-      cards.append(card);
-    }
+    const active = new Set(data.facts.map(factVersion));
+    for (const identity of personalLinks.keys()) if (!active.has(identity)) personalLinks.delete(identity);
+    for (const fact of data.facts) cards.append(personalFactCard(fact));
     if (!data.facts.length) cards.append(el('p','当前没有已生效的记忆。','hint'));
     target.append(cards, personalSourceLookup());
   }],

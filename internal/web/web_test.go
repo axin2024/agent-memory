@@ -219,6 +219,12 @@ func TestHTTP(t *testing.T) {
 	if err := json.Unmarshal(body, &share); err != nil {
 		t.Fatal(err)
 	}
+	if share.Version != 1 {
+		t.Fatalf("share resolved the wrong version: %d", share.Version)
+	}
+	request("POST", "/api/share", owner, map[string]any{
+		"slot": "notifications", "purpose": "support", "minutes": 15, "expected_version": 2,
+	}, 409)
 	request("GET", "/share", "", nil, 200)
 	request("POST", "/api/shared", "", map[string]string{"token": share.Token}, 200)
 	modelConsent := memory.Consent{App: "assistant", Purpose: "preferences", Read: true, Write: true, Model: true, Expires: time.Now().Add(time.Hour)}

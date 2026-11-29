@@ -178,11 +178,11 @@ func TestPrivacyLifecycle(t *testing.T) {
 		current := ask(t, ctx, s, who, query)
 		verify(t, len(current) == 1 && current[0].Value == "text message" && current[0].Source.Session == "owner-edit", "application saw an obsolete fact")
 	}
-	link, err := s.CreateShare(ctx, owner, "notifications", "support", 30)
+	link, err := s.CreateShare(ctx, owner, ShareRequest{Slot: "notifications", Purpose: "support", Minutes: 30})
 	link = must(t, link, err)
 	shared, err := s.ReadShare(ctx, link.Token)
 	verify(t, err == nil && shared.Value == "text message", "share missed selected version")
-	remainingLink, err := s.CreateShare(ctx, owner, "notifications", "orders", 30)
+	remainingLink, err := s.CreateShare(ctx, owner, ShareRequest{Slot: "notifications", Purpose: "orders", Minutes: 30})
 	remainingLink = must(t, remainingLink, err)
 	snapshot, err := s.Export(ctx, owner)
 	snapshot = must(t, snapshot, err)
