@@ -27,6 +27,12 @@ h2,h3,p { margin:0 0 10px; } h2 { font-size:19px; } h3 { font-size:17px; }
 .consent-card button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 .forget-preview { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; overflow-wrap:anywhere; }
 .forget-result:not(:empty) { margin:12px 0 0; }
+.candidate-card { overflow-wrap:anywhere; }
+.candidate-comparison { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap:10px; }
+.candidate-evidence { padding:.7rem; border:1px solid var(--line); border-radius:5px; }
+.candidate-evidence h4 { margin:0 0 .4rem; }
+.candidate-evidence p { margin-bottom:.25rem; }
+.candidate-list { margin-bottom:1.1rem; }
 button,input,textarea,select { font:inherit; }
 button { cursor:pointer; border:1px solid var(--accent); background:var(--accent); color:white; padding:6px 11px; border-radius:5px; }
 button:hover { filter:brightness(1.15); } button:disabled { opacity:.55; cursor:wait; }

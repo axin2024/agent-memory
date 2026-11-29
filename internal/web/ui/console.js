@@ -216,7 +216,8 @@ const sections = {
     const rows = await api('pending');
     if (!target.isConnected) return;
     if (!rows.length) target.append(el('p','当前没有待审核候选。','hint'));
-    const cards = el('div', undefined, 'grid');
+    const reported = el('div', undefined, 'candidate-list');
+    const inferred = el('div', undefined, 'candidate-list');
     const selections = new Map();
     const entries = new Map();
     const summary = el('p');
@@ -244,17 +245,31 @@ const sections = {
       batch.append(button('接受所选', () => decideSelected(true)), button('拒绝所选', () => decideSelected(false), true), summary);
       target.append(batch);
     }
+    function evidence(title, value, source, at, atLabel) {
+      const block = el('section', undefined, 'candidate-evidence');
+      const when = el('time', new Date(at).toLocaleString());
+      when.dateTime = at;
+      const dateLine = el('p', atLabel + ' ');
+      dateLine.append(when);
+      block.append(el('h4', title), el('p', value), dateLine,
+        el('p', `应用 ${source.app} · 会话 ${source.session} · 来源 ${source.external_id}`));
+      if (source.evidence) block.append(el('blockquote', source.evidence));
+      return block;
+    }
     for (const item of rows) {
-      const card = panel(item.slot + ' · ' + item.status);
-      const confidenceLabels = { 'explicit-preference':'明确的长期偏好', 'evidence-matched':'证据与原文吻合，待本人确认' };
-      card.append(el('p', item.value), el('blockquote', item.evidence),
-        el('small', item.purpose + ' / ' + (confidenceLabels[item.confidence] || item.extraction)));
-      card.append(el('small', item.provenance.app + ' / ' + item.provenance.session + ' / ' + item.provenance.external_id));
+      const explicit = item.extraction === 'rule';
+      const card = el('article', undefined, 'panel candidate-card');
+      const label = item.status === 'conflict' ? '与已有记忆冲突' : item.current_version ? '已有版本，待复核' : explicit ? '新事实，待确认' : '待判断推断';
+      card.setAttribute('aria-label', `${item.slot} · ${label}`);
+      card.append(el('h3', item.slot + ' · ' + label), el('p', '用途 ' + item.purpose));
+      const comparison = el('div', undefined, 'candidate-comparison');
       if (item.current) {
-        card.append(el('p', '当前记忆 R' + item.current_version + ' · ' + item.current.value),
-          el('small', item.current.source.app + ' / ' + item.current.source.session + ' / ' + item.current.source.external_id));
-        if (item.current.source.evidence) card.append(el('blockquote', item.current.source.evidence));
+        comparison.append(evidence('当前生效 R' + item.current_version, item.current.value, item.current.source,
+          item.current.effective, '生效时间'));
       }
+      comparison.append(evidence(explicit ? '用户明确陈述 · 待确认' : '模型推断 · 待判断', item.value,
+        {...item.provenance, evidence:item.evidence}, item.occurred, '来源时间'));
+      card.append(comparison);
       const actions = el('div', undefined, 'actions');
       async function decide(accept) {
         await api('review', reviewInput(item, accept));
@@ -273,9 +288,15 @@ const sections = {
       entries.set(item.id, {card, message});
       actions.append(button('接受', () => decide(true)), button('拒绝', () => decide(false), true));
       card.append(choice,actions,message);
-      cards.append(card);
+      (explicit ? reported : inferred).append(card);
     }
-    target.append(cards);
+    for (const [title, cards] of [['用户明确陈述', reported], ['待判断推断', inferred]]) {
+      if (!cards.childElementCount) continue;
+      const group = el('section');
+      group.setAttribute('aria-label', title);
+      group.append(el('h2', title), cards);
+      target.append(group);
+    }
   }],
   conflicts: ['来源冲突', async target => {
     const cards = el('div', undefined, 'grid');

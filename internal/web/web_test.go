@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -257,6 +258,34 @@ func TestHTTP(t *testing.T) {
 	var units memory.Submission
 	if err := json.Unmarshal(request("POST", "/api/source", app, manual, 200), &units); err != nil || units.Candidate == "" {
 		t.Fatalf("missing rule candidate: %+v (%v)", units, err)
+	}
+	if browser := os.Getenv("MEMORY_TEST_CANDIDATE_BROWSER"); browser != "" {
+		comparison := memory.Consent{App: "assistant", Purpose: "browser-review", Read: true, Write: true, Expires: time.Now().Add(time.Hour)}
+		request("POST", "/api/consent", owner, comparison, 200)
+		preference := manual
+		preference.Purpose, preference.External = comparison.Purpose, "previous-units"
+		preference.Occurred = time.Now().Add(-time.Minute)
+		var previous memory.Submission
+		if err := json.Unmarshal(request("POST", "/api/source", app, preference, 200), &previous); err != nil || previous.Candidate == "" {
+			t.Fatalf("missing prior candidate: %+v (%v)", previous, err)
+		}
+		request("POST", "/api/review", owner, map[string]any{"candidate": previous.Candidate, "expected_version": 0, "accept": true}, 200)
+		comparison.App, comparison.Auto = "review-assistant", true
+		secondApp, err := service.Provision(ctx, "sandbox", comparison.App, "app", time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request("POST", "/api/consent", owner, comparison, 200)
+		preference.External, preference.Statement = "updated-units", "Remember my units as imperial."
+		preference.Occurred = manual.Occurred
+		request("POST", "/api/source", secondApp, preference, 200)
+		command := exec.CommandContext(ctx, "node", browser)
+		command.Env = append(os.Environ(), "MEMORY_BROWSER_ORIGIN="+server.URL, "MEMORY_BROWSER_OWNER="+owner)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("candidate browser checks: %v\n%s", err, output)
+		}
+		t.Logf("candidate browser checks: %s", output)
 	}
 	batch := []map[string]any{
 		{"candidate": outcome.Candidate, "expected_version": 1, "accept": true},
