@@ -142,6 +142,10 @@ try {
     $null = Invoke-API Get "${ref}?purpose=operations" $reader $null 404
     $browserProof = $null
     if ($env:MEMORY_TEST_BROWSER_SCRIPT) {
+        $grantExpiry = [datetime]::UtcNow.AddMinutes(45).ToString('o')
+        $null = Invoke-API Post consent $owner @{app='assistant-a';purpose='consulting';read=$true;expires=$grantExpiry}
+        $null = Invoke-API Post consent $owner @{app='assistant-b';purpose='analytics';read=$true;write=$true;auto_accept=$true;allow_model=$true;expires=$grantExpiry}
+        $null = Invoke-API Get export $first $null 403
         $secondSpace = Invoke-API Put 'team-spaces/returns' $owner @{label='Returns';purpose='triage';policy_rev=0;active=$true}
         $null = Invoke-API Put 'team-spaces/returns/membership' $owner @{actor='reader';role='reader';purpose='triage';policy_rev=$secondSpace.policy_rev;active=$true;can_export=$false}
         $env:MEMORY_BROWSER_ORIGIN = $address

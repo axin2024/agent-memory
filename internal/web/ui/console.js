@@ -258,14 +258,31 @@ const sections = {
       return { applied:true };
     }));
     const active = panel('有效授权');
+    const deadlineFormat = new Intl.DateTimeFormat('zh-CN', {
+      year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit',
+      timeZoneName:'short'
+    });
     for (const grant of data.consents) {
-      const row = el('div', undefined, 'actions');
-      row.append(el('span', grant.app + ' / ' + grant.purpose + ' · ' + [grant.read && '读', grant.write && '写'].filter(Boolean).join('、')),
-        button('撤销', async () => {
-          await api('consent/revoke', { app:grant.app, purpose:grant.purpose, key:key() });
-          await switchTo('consent');
-        }, true));
-      active.append(row);
+      const card = el('article', undefined, 'consent-card');
+      const fields = el('dl');
+      const scope = [
+        grant.read && '读', grant.write && '写', grant.auto_accept && '自动采信明确陈述',
+        grant.allow_model && '允许发送文本至服务配置的模型'
+      ].filter(Boolean).join('、');
+      const expiry = el('time', deadlineFormat.format(new Date(grant.expires)));
+      expiry.dateTime = grant.expires;
+      for (const [label, value] of [['主体',data.subject],['用途',grant.purpose],['范围',scope],['有效至',expiry]]) {
+        const field = el('dd');
+        field.append(value);
+        fields.append(el('dt', label), field);
+      }
+      const revoke = button('撤销', async () => {
+        await api('consent/revoke', { app:grant.app, purpose:grant.purpose, key:key() });
+        await switchTo('consent');
+      }, true);
+      revoke.setAttribute('aria-label', '撤销 ' + grant.app + ' 的 ' + grant.purpose + ' 授权');
+      card.append(el('h3', grant.app), fields, revoke);
+      active.append(card);
     }
     if (!data.consents.length) active.append(el('p','暂无有效授权。','hint'));
     grid.append(active);

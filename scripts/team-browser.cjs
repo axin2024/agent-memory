@@ -74,6 +74,53 @@ async function readShare(browser, width, expectedStatus) {
   }
 }
 
+async function checkConsentCards(page) {
+  await page.goto(env.MEMORY_BROWSER_ORIGIN);
+  await page.getByLabel('访问令牌').fill(env.MEMORY_BROWSER_OWNER);
+  await page.getByRole('button', {name: '登录', exact: true}).click();
+  const consent = page.getByRole('button', {name: '用途授权', exact: true});
+  const loaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/export');
+  await consent.click();
+  const snapshot = await (await loaded).json();
+  assert.equal(snapshot.subject, 'taylor');
+  const cards = page.locator('.consent-card');
+  const expected = [
+    ['assistant-a', 'consulting', '读'],
+    ['assistant-b', 'analytics', '读、写、自动采信明确陈述、允许发送文本至服务配置的模型']
+  ];
+  const widths = [1280, 390, 320];
+  for (const width of widths) {
+    await page.setViewportSize({width, height: 845});
+    for (const [app, purpose, scope] of expected) {
+      const card = cards.filter({has: page.getByText(purpose, {exact: true})});
+      await card.getByRole('heading', {name: app, exact: true}).waitFor();
+      assert.deepEqual(await card.locator('dt').allTextContents(), ['主体', '用途', '范围', '有效至']);
+      const values = await card.locator('dd').allTextContents();
+      assert.deepEqual(values.slice(0, 3), [snapshot.subject, purpose, scope]);
+      const saved = snapshot.consents.find(grant => grant.app === app && grant.purpose === purpose);
+      assert.equal(await card.locator('time').getAttribute('datetime'), saved.expires);
+      assert.ok(values[3].length > 0);
+      assert.equal(await card.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+      if (env.MEMORY_BROWSER_EVIDENCE && width !== 320) {
+        await card.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, `consent-${purpose}-${width}.png`)});
+      }
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+  await consent.focus();
+  const revoke = page.getByRole('button', {name: '撤销 assistant-a 的 consulting 授权', exact: true});
+  await tabTo(page, revoke);
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/export');
+  await page.keyboard.press('Enter');
+  await revoke.waitFor({state: 'detached'});
+  const response = await (await refreshed).json();
+  const keys = grants => grants.map(grant => [grant.app, grant.purpose]);
+  assert.deepEqual(keys(response.consents), keys(snapshot.consents).filter(
+    ([app, purpose]) => app !== 'assistant-a' || purpose !== 'consulting'
+  ));
+  return {widths, scope_options: expected.map(([, purpose, scope]) => ({purpose, scope})), revoked: 'assistant-a / consulting'};
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.MEMORY_TEST_CHROME, headless: true });
   try {
@@ -101,6 +148,8 @@ async function run() {
       return;
     }
 
+    const consent = await checkConsentCards(page);
+    await page.setViewportSize({width: 1280, height: 845});
     for (const token of [env.MEMORY_BROWSER_REVIEWER, env.MEMORY_BROWSER_OWNER]) {
       await enter(page, token);
       await claim(page);
@@ -190,7 +239,7 @@ async function run() {
     process.stdout.write(JSON.stringify({ chromium: browser.version(), checks: [
       'search-current-scope', 'switch-purpose-clears-previous-evidence', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form',
       'keyboard-votes-with-two-accounts', 'timestamped-reviewer-receipts', 'withdrawal-impact-by-claim', 'maintenance-console', 'anonymous-share-before-withdrawal'
-    ], mobile_widths: [768, 390, 320] }));
+    ], mobile_widths: [768, 390, 320], consent }));
   } finally {
     await browser.close();
   }

@@ -20,6 +20,11 @@ h2,h3,p { margin:0 0 10px; } h2 { font-size:19px; } h3 { font-size:17px; }
 .panel { background:#fff; border:1px solid var(--line); border-radius:9px; padding:18px; margin:14px 0; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr)); gap:14px; align-items:start; }
 .grid .panel { margin:12px 0 0; }
+.consent-card { border-top:1px solid var(--line); margin-top:12px; padding-top:12px; overflow-wrap:anywhere; }
+.consent-card dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 12px; margin:0 0 12px; }
+.consent-card dt { color:var(--muted); }
+.consent-card dd { margin:0; }
+.consent-card button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 button,input,textarea,select { font:inherit; }
 button { cursor:pointer; border:1px solid var(--accent); background:var(--accent); color:white; padding:6px 11px; border-radius:5px; }
 button:hover { filter:brightness(1.15); } button:disabled { opacity:.55; cursor:wait; }
