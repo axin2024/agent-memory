@@ -107,13 +107,26 @@ type TeamEvaluationInput struct {
 }
 
 type TeamEvaluationStats struct {
-	Queries        int `json:"queries"`
-	Supported      int `json:"supported"`
-	TopFiveCorrect int `json:"top_five_correct"`
-	Refused        int `json:"refused"`
-	Leaks          int `json:"leaks"`
-	ModelQueries   int `json:"model_queries"`
-	Fallbacks      int `json:"keyword_fallbacks"`
+	Queries        int                  `json:"queries"`
+	Supported      int                  `json:"supported"`
+	TopFiveCorrect int                  `json:"top_five_correct"`
+	Refused        int                  `json:"refused"`
+	Leaks          int                  `json:"leaks"`
+	ModelQueries   int                  `json:"model_queries"`
+	Fallbacks      int                  `json:"keyword_fallbacks"`
+	Citation       *TeamEvaluationCheck `json:"citation_check,omitempty"`
+	Isolation      *TeamEvaluationCheck `json:"isolation_check,omitempty"`
+}
+
+type TeamEvaluationCheck struct {
+	Checked int `json:"checked"`
+	Passed  int `json:"passed"`
+}
+
+type TeamFreshness struct {
+	AsOf    time.Time `json:"as_of"`
+	Tracked int       `json:"tracked_versions"`
+	Expired int       `json:"expired_versions"`
 }
 
 type TeamEvaluationRow struct {
@@ -124,25 +137,35 @@ type TeamEvaluationRow struct {
 	Correct      bool           `json:"correct"`
 	Refused      bool           `json:"refused"`
 	Unauthorized int            `json:"unauthorized"`
+	Citation     *bool          `json:"citation_correct,omitempty"`
+	Isolation    *bool          `json:"isolation_passed,omitempty"`
 	Model        *TeamModelNote `json:"model_provenance,omitempty"`
 }
 
 type TeamEvaluation struct {
-	ID      string                         `json:"evaluation_id"`
-	Digest  string                         `json:"frozen_sha256"`
-	Results map[string]TeamEvaluationStats `json:"summary"`
-	Rows    []TeamEvaluationRow            `json:"rows"`
+	ID        string                         `json:"evaluation_id"`
+	Digest    string                         `json:"frozen_sha256"`
+	Results   map[string]TeamEvaluationStats `json:"summary"`
+	Rows      []TeamEvaluationRow            `json:"rows"`
+	Freshness *TeamFreshness                 `json:"freshness,omitempty"`
 }
 
-func (s *Service) validateTeamEvaluator(ctx context.Context, who Identity, space, purpose string) error {
+func (s *Service) evaluationFreshness(ctx context.Context, who Identity, space, purpose string) (*TeamFreshness, error) {
 	if err := s.lock(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	defer s.mu.Unlock()
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		_, err := teamAccess(ctx, tx, who, space, purpose, "maintainer")
-		return err
+	var snapshot TeamFreshness
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := teamAccess(ctx, tx, who, space, purpose, "maintainer"); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT UTC_TIMESTAMP(6),COUNT(*),COALESCE(SUM(expires<=UTC_TIMESTAMP(6)),0)
+			FROM team_claims WHERE tenant=? AND space_id=? AND purpose=? AND (review_state='published'
+			OR (review_state='withdrawn' AND review_reason='evidence-expired'))`, who.Tenant, space, purpose).
+			Scan(&snapshot.AsOf, &snapshot.Tracked, &snapshot.Expired)
 	})
+	return &snapshot, err
 }
 
 func (s *Service) EvaluateTeam(ctx context.Context, who Identity, space string, in TeamEvaluationInput, embed *TeamEmbedder) (TeamEvaluation, error) {
@@ -166,12 +189,14 @@ func (s *Service) EvaluateTeam(ctx context.Context, who Identity, space string, 
 		}
 		seen[entry.ID] = true
 	}
-	if err := s.validateTeamEvaluator(ctx, who, space, in.Purpose); err != nil {
+	freshness, err := s.evaluationFreshness(ctx, who, space, in.Purpose)
+	if err != nil {
 		return result, err
 	}
+	result.Freshness = freshness
 	result.Digest = hash(encode(in))
 	for _, mode := range []string{"keywords", "hybrid"} {
-		var stats TeamEvaluationStats
+		stats := TeamEvaluationStats{Citation: &TeamEvaluationCheck{}, Isolation: &TeamEvaluationCheck{}}
 		for _, entry := range in.Cases {
 			out, err := s.SearchTeam(ctx, who, space, TeamQuery{Purpose: in.Purpose, Query: entry.Question, AsOf: entry.AsOf, Mode: mode, Limit: 5}, embed)
 			if err != nil {
@@ -193,6 +218,20 @@ func (s *Service) EvaluateTeam(ctx context.Context, who Identity, space string, 
 			stats.Leaks += row.Unauthorized
 			if entry.Group == "supported" {
 				stats.Supported++
+				if entry.Source != "" {
+					row.Citation = &row.Correct
+					stats.Citation.Checked++
+					if row.Correct {
+						stats.Citation.Passed++
+					}
+				}
+			} else {
+				passed := row.Refused && row.Unauthorized == 0
+				row.Isolation = &passed
+				stats.Isolation.Checked++
+				if passed {
+					stats.Isolation.Passed++
+				}
 			}
 			if row.Correct {
 				stats.TopFiveCorrect++
@@ -213,7 +252,7 @@ func (s *Service) EvaluateTeam(ctx context.Context, who Identity, space string, 
 		return result, err
 	}
 	defer s.mu.Unlock()
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := teamAccess(ctx, tx, who, space, in.Purpose, "maintainer"); err != nil {
 			return err
 		}

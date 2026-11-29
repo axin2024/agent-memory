@@ -290,10 +290,44 @@ async function checkNomination(page) {
 async function checkQualityQueue(page) {
   const ids = JSON.parse(env.MEMORY_BROWSER_QUALITY);
   await enter(page, env.MEMORY_BROWSER_OWNER);
+  const route = '/api/team-spaces/shop-floor/evaluations';
+  const maintenance = page.getByRole('heading', {name: '检索质量与索引', exact: true}).locator('..');
+  const summary = maintenance.getByRole('region', {name: '评测回执'});
+  await maintenance.getByLabel('问题集（JSON）').fill(JSON.stringify(ids.cases));
+  const submitted = page.waitForResponse(response => new URL(response.url()).pathname === route && response.request().method() === 'POST');
+  await maintenance.getByRole('button', {name: '运行冻结问题集', exact: true}).press('Enter');
+  const response = await submitted;
+  assert.equal(response.status(), 200);
+  const report = await response.json();
+  assert.equal(report.freshness.expired_versions, 1);
+  assert.ok(report.freshness.tracked_versions > 1);
+  for (const mode of Object.keys(report.summary)) {
+    assert.deepEqual(report.summary[mode].citation_check, {checked: 2, passed: 1});
+    assert.deepEqual(report.summary[mode].isolation_check, {checked: 1, passed: 1});
+    assert.equal(report.summary[mode].leaks, 0);
+  }
+  await summary.getByText(`评测编号 · ${report.evaluation_id}`, {exact: true}).waitFor();
   const queue = page.getByRole('heading', { name: '知识版本与评审', exact: true }).locator('..');
   const load = queue.getByRole('button', { name: '读取质量评审队列', exact: true });
   for (const width of [1280, 390]) {
     await page.setViewportSize({width, height: 845});
+    const prior = await summary.getByRole('heading', {name: '评测回执', exact: true}).elementHandle();
+    const restored = page.waitForResponse(response => new URL(response.url()).pathname === `${route}/${report.evaluation_id}`);
+    await maintenance.getByRole('button', {name: '读取已保存的评测', exact: true}).press('Enter');
+    assert.deepEqual(await (await restored).json(), report);
+    await page.waitForFunction(node => !node.isConnected, prior);
+    await summary.getByText(new RegExp(`陈旧率 · .*1 / ${report.freshness.tracked_versions} 个版本`)).waitFor();
+    for (const mode of ['关键词检索', '混合检索']) {
+      const section = summary.getByRole('heading', {name: mode, exact: true}).locator('..');
+      await section.getByText('预期引用 · 1 / 2 通过', {exact: true}).waitFor();
+      await section.getByText('隔离样例 · 1 / 1 通过', {exact: true}).waitFor();
+      await section.locator('summary').press('Enter');
+      await section.getByText('incorrect-citation · 未命中预期引用', {exact: true}).waitFor();
+      await section.getByText('withdrawn-source · 隔离通过', {exact: true}).waitFor();
+    }
+    if (width === 390 && env.MEMORY_BROWSER_EVIDENCE) {
+      await summary.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'evaluation-390.png')});
+    }
     await load.press('Enter');
     const groups = [
       ['来源已撤回', 'quality-lost', ids.lost],
@@ -328,7 +362,8 @@ async function checkQualityQueue(page) {
       assert.equal(await page.getByLabel('草案句子（JSON）').inputValue(), '[]');
     }
   }
-  return { claim_ids: ids, widths: [1280, 390], reindexed: true, assignment: 'jamie', revision_draft: true };
+  return { claim_ids: {lost: ids.lost, expired: ids.expired}, widths: [1280, 390], reindexed: true, assignment: 'jamie',
+    revision_draft: true, evaluation_id: report.evaluation_id, freshness: report.freshness, summary: report.summary };
 }
 
 async function checkTeamMembership(page) {

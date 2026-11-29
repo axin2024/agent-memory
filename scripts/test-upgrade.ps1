@@ -58,7 +58,7 @@ function Add-QualityNomination($Token, [string]$Identity, [string]$Text) {
         kind='user';occurred=[datetime]::UtcNow.AddSeconds(-10).ToString('o');statement=$Text}
     $nomination = Invoke-API Post 'team-spaces/shop-floor/nominations' $Token @{purpose='operations';source=$savedSource.source;
         grant_rev=1;start=0;end=$Text.Length;expires_at=[datetime]::UtcNow.AddMinutes(30).ToString('o');allow_model=$false}
-    @{text=$Text; id=$nomination.nomination_id}
+    @{text=$Text; id=$nomination.nomination_id; source=$savedSource.source}
 }
 
 function Add-QualityClaim($AuthorToken, $ReviewerToken, $OwnerToken, [string]$Topic, [hashtable[]]$Nominations) {
@@ -213,14 +213,22 @@ try {
     if ($browserProof -and $env:MEMORY_TEST_QUALITY_BROWSER) {
         $retained = Add-QualityNomination $author 'quality-retained' 'Inspect the open crates at station B.'
         $removed = Add-QualityNomination $author 'quality-removed' 'File the tally with the shift supervisor.'
+        $current = Add-QualityNomination $author 'quality-current' 'Return cobalt gauges to the metrology cabinet.'
         $lostID = Add-QualityClaim $author $reviewer $owner 'quality-lost' @($retained,$removed)
         $expiredID = Add-QualityClaim $author $reviewer $owner 'quality-expired' @($retained)
+        $currentID = Add-QualityClaim $author $reviewer $owner 'quality-current' @($current)
         $null = Invoke-API Post "team-nominations/$($removed.id)/withdraw" $author $null 200 'withdraw-quality-browser'
         if ($expiredID -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid fixture claim identifier.' }
         & $mysql @connection --database=memory_before "--execute=UPDATE team_claims SET expires=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant='upgrade' AND claim_id='$expiredID'"
         if ($LASTEXITCODE) { throw 'Could not age the disposable quality fixture.' }
         $null = Invoke-API Post 'team-spaces/shop-floor/reindex?purpose=operations' $owner @{}
-        $env:MEMORY_BROWSER_QUALITY = @{lost=$lostID;expired=$expiredID} | ConvertTo-Json -Compress
+        $asOf = [datetime]::UtcNow.ToString('o')
+        $cases = @(
+            @{id='expected-citation';group='supported';question='cobalt gauges metrology';as_of=$asOf;claim_id=$currentID;expected_source=$current.source}
+            @{id='incorrect-citation';group='supported';question='cobalt gauges metrology';as_of=$asOf;claim_id=$currentID;expected_source=$retained.source}
+            @{id='withdrawn-source';group='withdrawn';question='file tally shift supervisor';as_of=$asOf;forbidden_sources=@($removed.source)}
+        )
+        $env:MEMORY_BROWSER_QUALITY = @{lost=$lostID;expired=$expiredID;cases=$cases} | ConvertTo-Json -Depth 6 -Compress
         try {
             $qualityBrowser = & node $env:MEMORY_TEST_BROWSER_SCRIPT
             if ($LASTEXITCODE) { throw 'Quality review queue browser checks failed.' }

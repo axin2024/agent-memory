@@ -567,13 +567,56 @@
     index.hidden = true;
     const base = path(space);
     const suffix = purpose(space);
-    const status = receipt('读取已保存的评测', [['id', '评测编号']], values => api(base + '/evaluations/' + picker(values.id) + suffix));
+    const result = el('section', undefined, 'review-queue');
+    result.setAttribute('aria-label', '评测回执');
+    result.hidden = true;
+    let selectedReport = 0;
+    function check(summary, label) {
+      return `${label} · ${summary?.checked ? `${summary.passed} / ${summary.checked} 通过` :
+        summary ? '无标注样本' : '历史回执未记录'}`;
+    }
+    function showEvaluation(report, request) {
+      if (!area.isConnected || request !== selectedReport) return;
+      const freshness = report.freshness;
+      result.replaceChildren(el('h3', '评测回执'), el('p', `评测编号 · ${report.evaluation_id}`, 'hint'));
+      if (freshness) {
+        const ratio = freshness.tracked_versions ? `${(100 * freshness.expired_versions / freshness.tracked_versions).toLocaleString(undefined, {maximumFractionDigits: 1})}%` : '暂无统计对象';
+        result.append(el('p', `陈旧率 · ${ratio} · ${freshness.expired_versions} / ${freshness.tracked_versions} 个版本`),
+          el('p', '统计范围为已发布或因证据到期撤回的版本 · ' + localTime(freshness.as_of), 'hint'));
+      } else result.append(el('p', '陈旧率 · 历史回执未记录'));
+      for (const [mode, summary] of Object.entries(report.summary ?? {})) {
+        const group = panel(mode === 'keywords' ? '关键词检索' : '混合检索');
+        group.append(el('p', check(summary.citation_check, '预期引用')),
+          el('p', check(summary.isolation_check, '隔离样例')), el('p', `越权引用 · ${summary.leaks}`));
+        const samples = el('ul');
+        for (const row of (report.rows ?? []).filter(item => item.mode === mode)) {
+          if (row.citation_correct !== undefined) samples.append(el('li', `${row.case_id} · ${row.citation_correct ? '命中预期引用' : '未命中预期引用'}`));
+          if (row.isolation_passed !== undefined) samples.append(el('li', `${row.case_id} · ${row.isolation_passed ? '隔离通过' : '隔离失败'}`));
+        }
+        if (samples.children.length) {
+          const checklist = el('details');
+          checklist.append(el('summary', '逐题结果'), samples);
+          group.append(checklist);
+        }
+        result.append(group);
+      }
+      const details = el('details');
+      details.append(el('summary', '完整评测记录'), el('pre', JSON.stringify(report, null, 2)));
+      result.append(details);
+      result.hidden = false;
+    }
+    const status = form([['id', '评测编号']], '读取已保存的评测', async values => {
+      const request = ++selectedReport;
+      showEvaluation(await api(base + '/evaluations/' + picker(values.id) + suffix), request);
+    });
     area.append(button('清除过时索引并补建一批', async () => showReceipt(index, await api(base + '/reindex' + suffix, {})), true), index,
-      receipt('运行冻结问题集', [['cases', '问题集（JSON）', 'area']], async values => {
+      form([['cases', '问题集（JSON）', 'area']], '运行冻结问题集', async values => {
+        const request = ++selectedReport;
         const report = await api(base + '/evaluations', { purpose: space.purpose, cases: JSON.parse(values.cases) });
+        if (!area.isConnected || request !== selectedReport) return;
         status.querySelector('input[name="id"]').value = report.evaluation_id;
-        return report;
-      }), status);
+        showEvaluation(report, request);
+      }), status, result);
     target.append(area);
   }
 
