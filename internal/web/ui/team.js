@@ -220,9 +220,16 @@
     let staged;
     let version = 0;
     function showNominationReceipt(data) {
-      output.replaceChildren(el('h3', data.nomination_id ? '提名已提交 · ' + data.nomination_id : '即将共享的片段'),
-        el('blockquote', data.excerpt), el('p', `${data.purpose} · 授权 v${data.grant_rev} · 截止 ${localTime(data.expires_at)}`),
+      const heading = el('h3', data.nomination_id ? '提名已提交 · ' + data.nomination_id : '即将共享的片段');
+      const boundary = el('p', `${space.label} · 用途 ${data.purpose} · 授权 v${data.grant_rev} · 截止 `);
+      const deadline = el('time', localTime(data.expires_at));
+      deadline.dateTime = data.expires_at;
+      boundary.append(deadline);
+      output.replaceChildren(heading, el('blockquote', data.excerpt), boundary,
+        el('p', data.allow_model ? '允许本地模型使用这段文字。' : '本地模型不可使用这段文字。'),
         el('p', `原文 ${data.source} · 字节 ${data.start}–${data.end}`));
+      heading.tabIndex = -1;
+      heading.focus();
     }
     const action = form([['source', '个人来源摘要'], ['start', '起始字节', 'number', '0'],
       ['end', '结束字节'], ['grant_rev', '授权版本', 'number', '1'],
@@ -234,12 +241,14 @@
         grant_rev: Number(values.grant_rev), expires_at: iso(values.expires_at), allow_model: !!values.allow_model };
       const data = await api(path(space) + '/nominations/preview', body);
       if (request !== version || !proposal.isConnected) return;
-      staged = body;
+      staged = data.nomination_id ? null : body;
+      confirm.hidden = !staged;
       showNominationReceipt(data);
     });
     function invalidate() {
       version++;
       staged = null;
+      confirm.hidden = true;
       output.replaceChildren();
     }
     action.addEventListener('input', invalidate);
@@ -253,10 +262,17 @@
       invalidate();
       return saved;
     });
-    proposal.append(action, button('确认提交已预览的提名', async () => {
-      if (!staged) throw new Error('请先预览当前来源范围。');
-      showNominationReceipt(await api(path(space) + '/nominations', staged));
-    }), output);
+    const confirm = button('确认提交已预览的提名', async () => {
+      if (!staged) return;
+      const request = version;
+      const saved = await api(path(space) + '/nominations', staged);
+      if (request !== version || !proposal.isConnected) return;
+      staged = null;
+      confirm.hidden = true;
+      showNominationReceipt(saved);
+    });
+    confirm.hidden = true;
+    proposal.append(action, output, confirm);
     target.append(personal, proposal);
   }
 

@@ -195,6 +195,80 @@ async function checkPersonalForget(page) {
   return {width: 390, preview_post_count: 0, retry_same_receipt: true, watermark, other_owner_status: other.status(), retained_slots: await readSlots()};
 }
 
+async function checkNomination(page) {
+  await page.setViewportSize({width: 390, height: 845});
+  await enter(page, env.MEMORY_BROWSER_AUTHOR);
+  const prefix = '保留在个人空间。';
+  const excerpt = 'Wrap sealed totes before loading.';
+  await page.getByLabel('本人经验原文').fill(prefix + excerpt + '留作个人记录。');
+  const personal = page.locator('section').filter({has: page.getByRole('heading', {name: '登记个人证据', exact: true})}).last();
+  const sourceResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/source');
+  await personal.getByRole('button', {name: '提交', exact: true}).press('Enter');
+  const registered = await sourceResponse;
+  assert.equal(registered.status(), 200);
+  const {source} = await registered.json();
+  await page.waitForFunction(id => document.querySelector('input[name="source"]').value === id, source);
+
+  const from = Buffer.byteLength(prefix);
+  const to = from + Buffer.byteLength(excerpt);
+  await page.getByLabel('起始字节').fill(String(from));
+  await page.getByLabel('结束字节').fill(String(to));
+  const preview = page.getByRole('button', {name: '预览共享的文字', exact: true});
+  const confirm = page.getByRole('button', {name: '确认提交已预览的提名', exact: true});
+  const path = '/api/team-spaces/shop-floor/nominations';
+  let submitRequests = 0;
+  const countSubmit = request => { if (request.method() === 'POST' && new URL(request.url()).pathname === path) submitRequests++; };
+  page.on('request', countSubmit);
+  await preview.press('Enter');
+  await page.getByText('本地模型不可使用这段文字。', {exact: true}).waitFor();
+  await page.getByLabel('此片段可供本地模型使用').check();
+  await confirm.waitFor({state: 'hidden'});
+
+  const previewResponse = page.waitForResponse(response => new URL(response.url()).pathname === path + '/preview');
+  await preview.press('Enter');
+  const checked = await previewResponse;
+  assert.equal(checked.status(), 200);
+  const previewed = await checked.json();
+  assert.equal(previewed.source, source);
+  assert.deepEqual([previewed.excerpt, previewed.start, previewed.end, previewed.purpose, previewed.grant_rev, previewed.allow_model],
+    [excerpt, from, to, 'operations', 1, true]);
+  assert.equal(previewed.nomination_id, '');
+  await page.waitForFunction(() => document.activeElement.textContent === '即将共享的片段');
+  const quote = page.locator('blockquote').filter({hasText: excerpt});
+  assert.equal(await quote.textContent(), excerpt);
+  const details = quote.locator('..');
+  assert.equal(await details.locator('time').getAttribute('datetime'), previewed.expires_at);
+  await details.getByText('允许本地模型使用这段文字。', {exact: true}).waitFor();
+  assert.equal(submitRequests, 0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (env.MEMORY_BROWSER_EVIDENCE) await details.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'nomination-preview-390.png')});
+
+  const saveResponse = page.waitForResponse(response => new URL(response.url()).pathname === path);
+  await tabTo(page, confirm);
+  await page.keyboard.press('Enter');
+  const committed = await saveResponse;
+  assert.equal(committed.status(), 200);
+  const saved = await committed.json();
+  assert.match(saved.nomination_id, /^[a-f0-9]{32}$/);
+  assert.deepEqual({...saved, nomination_id: ''}, previewed);
+  await details.getByRole('heading', {name: '提名已提交 · ' + saved.nomination_id, exact: true}).waitFor();
+  assert.equal(submitRequests, 1);
+  page.off('request', countSubmit);
+  if (env.MEMORY_BROWSER_EVIDENCE) await details.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'nomination-saved-390.png')});
+
+  await page.getByLabel('提名编号', {exact: true}).fill(saved.nomination_id);
+  await page.getByRole('button', {name: '预览影响条数', exact: true}).press('Enter');
+  await page.getByText(/影响 0 条知识/).waitFor();
+  const withdrawalResponse = page.waitForResponse(response => new URL(response.url()).pathname === `/api/team-nominations/${saved.nomination_id}/withdraw`);
+  await page.getByRole('button', {name: '撤回已预览的提名', exact: true}).press('Enter');
+  const withdrawal = await withdrawalResponse;
+  assert.equal(withdrawal.status(), 200);
+  const receipt = await withdrawal.json();
+  await page.getByText(`撤回水位 ${receipt.watermark} · 索引已追上`, {exact: true}).waitFor();
+  return {width: 390, byte_range: [from, to], grant_rev: saved.grant_rev, expires_at: saved.expires_at,
+    nomination_id: saved.nomination_id, withdrawal_watermark: receipt.watermark};
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.MEMORY_TEST_CHROME, headless: true });
   try {
@@ -224,6 +298,7 @@ async function run() {
 
     const consent = await checkConsentCards(page);
     const personalForget = await checkPersonalForget(page);
+    const nomination = await checkNomination(page);
     await page.setViewportSize({width: 1280, height: 845});
     for (const token of [env.MEMORY_BROWSER_REVIEWER, env.MEMORY_BROWSER_OWNER]) {
       await enter(page, token);
@@ -314,7 +389,7 @@ async function run() {
     process.stdout.write(JSON.stringify({ chromium: browser.version(), checks: [
       'search-current-scope', 'switch-purpose-clears-previous-evidence', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form',
       'keyboard-votes-with-two-accounts', 'timestamped-reviewer-receipts', 'withdrawal-impact-by-claim', 'maintenance-console', 'anonymous-share-before-withdrawal'
-    ], mobile_widths: [768, 390, 320], consent, personal_forget: personalForget }));
+    ], mobile_widths: [768, 390, 320], consent, personal_forget: personalForget, nomination }));
   } finally {
     await browser.close();
   }
