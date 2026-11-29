@@ -107,6 +107,63 @@ function receipt(title, fields, action) {
   return node;
 }
 
+function personalForget(statusInput) {
+  const node = panel('遗忘记忆');
+  const preview = el('div', undefined, 'forget-preview');
+  const scope = el('p');
+  const effect = el('p');
+  const result = el('p', undefined, 'forget-result');
+  result.setAttribute('role', 'status');
+  result.tabIndex = -1;
+  preview.hidden = true;
+  let pending;
+
+  const input = form([['slot','事实键','text','',true],['all','全部个人记忆','checkbox']], '预览遗忘范围', values => {
+    const slot = values.slot.trim();
+    const all = values.all === 'on';
+    if (all === Boolean(slot)) throw new Error('请输入一个事实键，或选择全部个人记忆。');
+    if (slot && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(slot)) throw new Error('请核对事实键格式。');
+    pending ??= { slot, all, key:key() };
+    scope.textContent = session.who.actor + ' · ' + (all ? '全部个人记忆' : '事实键 ' + slot);
+    effect.textContent = (all ? '移除当前与历史的个人事实和相关来源，撤销应用授权。' : '移除该事实键的当前事实、历史版本和相关来源。') +
+      '本人现有的分享链接会失效，依赖这些来源的团队条目也会被撤回。';
+    preview.hidden = false;
+    result.textContent = '';
+    confirm.focus();
+  });
+  input.addEventListener('input', () => {
+    pending = undefined;
+    preview.hidden = true;
+  });
+
+  const confirm = button('确认遗忘', async () => {
+    if (!pending) return;
+    const controls = Array.from(input.elements);
+    controls.forEach(control => { control.disabled = true; });
+    try {
+      const receipt = await api('forget', pending);
+      pending = undefined;
+      preview.hidden = true;
+      statusInput.value = receipt.id;
+      result.textContent = '回执已收到，正在核对处理状态。';
+      result.focus();
+      try {
+        const progress = await api('forget?id=' + encodeURIComponent(receipt.id));
+        result.textContent = progress.status === 'applied'
+          ? '已处理 · 遗忘水位 ' + progress.watermark
+          : '处理状态 ' + progress.status;
+      } catch {
+        result.textContent = '回执已收到，暂时无法读取处理状态。可用操作编号重新查询。';
+      }
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
+  });
+  preview.append(el('h3', '遗忘范围'), scope, effect, confirm);
+  node.append(input, preview, result);
+  return node;
+}
+
 const sections = {
   facts: ['当前记忆', async target => {
     const data = await api('export');
@@ -319,14 +376,7 @@ const sections = {
   forget: ['遗忘与撤回', target => {
     const status = receipt('查询遗忘进度', [['id','操作编号']],
       values => api('forget?id=' + encodeURIComponent(values.id)));
-    const node = receipt('遗忘记忆', [['slot','事实键（留空时清除本人全部记忆）','text','',true],
-      ['confirm','输入 forget 以确认']], async values => {
-      if (values.confirm !== 'forget') throw new Error('请输入 forget');
-      const result = await api('forget',{ slot:values.slot, all:values.slot === '', key:key() });
-      status.querySelector('input[name="id"]').value = result.id;
-      return result;
-    });
-    target.append(node,status,receipt('撤回分享链接', [['url','分享链接']], values => {
+    target.append(personalForget(status.querySelector('input[name="id"]')), status, receipt('撤回分享链接', [['url','分享链接']], values => {
       const url = new URL(values.url);
       if (url.origin !== location.origin || url.pathname !== '/share') throw new Error('请使用本站分享链接');
       return api('share/revoke',{ token:url.hash.slice(1), key:key() });

@@ -25,6 +25,8 @@ h2,h3,p { margin:0 0 10px; } h2 { font-size:19px; } h3 { font-size:17px; }
 .consent-card dt { color:var(--muted); }
 .consent-card dd { margin:0; }
 .consent-card button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.forget-preview { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; overflow-wrap:anywhere; }
+.forget-result:not(:empty) { margin:12px 0 0; }
 button,input,textarea,select { font:inherit; }
 button { cursor:pointer; border:1px solid var(--accent); background:var(--accent); color:white; padding:6px 11px; border-radius:5px; }
 button:hover { filter:brightness(1.15); } button:disabled { opacity:.55; cursor:wait; }

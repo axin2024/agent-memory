@@ -121,6 +121,80 @@ async function checkConsentCards(page) {
   return {widths, scope_options: expected.map(([, purpose, scope]) => ({purpose, scope})), revoked: 'assistant-a / consulting'};
 }
 
+async function checkPersonalForget(page) {
+  const headers = {Authorization: 'Bearer ' + env.MEMORY_BROWSER_OWNER};
+  const endpoint = path => new URL('/api/' + path, env.MEMORY_BROWSER_ORIGIN).href;
+  const source = await page.request.post(endpoint('source'), {headers, data: {
+    subject: 'taylor', purpose: 'personal', session: 'rehearsal', external_id: 'forget-units',
+    occurred: new Date(Date.now() - 10000).toISOString(), kind: 'user', statement: 'Remember my units as metric.'
+  }});
+  assert.equal(source.status(), 200);
+  const candidate = (await source.json()).candidate;
+  assert.ok(candidate);
+  const approval = await page.request.post(endpoint('review'), {headers, data: {candidate, expected_version: 0, accept: true}});
+  assert.equal(approval.status(), 200);
+  const readSlots = async () => {
+    const snapshot = await page.request.get(endpoint('export'), {headers});
+    assert.equal(snapshot.status(), 200);
+    return (await snapshot.json()).facts.map(item => item.slot).sort();
+  };
+
+  await page.setViewportSize({width: 390, height: 845});
+  await page.getByRole('button', {name: '遗忘与撤回', exact: true}).click();
+  const preview = page.getByRole('button', {name: '预览遗忘范围', exact: true});
+  const confirm = page.getByRole('button', {name: '确认遗忘', exact: true});
+  const slot = page.getByLabel('事实键', {exact: true});
+  const all = page.getByLabel('全部个人记忆', {exact: true});
+  const requests = [];
+  const intercept = async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const body = route.request().postDataJSON();
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    requests.push({body, receipt: await response.json()});
+    if (requests.length === 1) return route.abort();
+    return route.fulfill({response});
+  };
+  await page.route('**/api/forget', intercept);
+  await all.check();
+  await preview.press('Enter');
+  await page.getByText('taylor · 全部个人记忆', {exact: true}).waitFor();
+  await page.getByText(/撤销应用授权/).waitFor();
+  await all.uncheck();
+  await confirm.waitFor({state: 'hidden'});
+  await slot.fill('units');
+  await preview.press('Enter');
+  await page.getByText('taylor · 事实键 units', {exact: true}).waitFor();
+  await page.getByText(/现有的分享链接会失效/).waitFor();
+  await page.waitForFunction(() => document.activeElement.textContent === '确认遗忘');
+  assert.deepEqual(await readSlots(), ['notifications', 'units']);
+  assert.equal(requests.length, 0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (env.MEMORY_BROWSER_EVIDENCE) {
+    await page.locator('.forget-preview').screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'personal-forget-preview-390.png')});
+  }
+  await page.keyboard.press('Enter');
+  await page.locator('#notice[data-error]').waitFor();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(await readSlots(), ['notifications']);
+  await confirm.press('Enter');
+  const status = page.locator('.forget-result');
+  await status.getByText(/^已处理 · 遗忘水位 \d+$/).waitFor();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].body.slot, 'units');
+  assert.equal(requests[0].body.all, false);
+  assert.deepEqual(requests[1], requests[0]);
+  const {id, watermark} = requests[0].receipt;
+  assert.equal(await page.getByLabel('操作编号', {exact: true}).inputValue(), id);
+  const other = await page.request.get(endpoint('forget?id=' + id), {headers: {Authorization: 'Bearer ' + env.MEMORY_BROWSER_AUTHOR}});
+  assert.equal(other.status(), 404);
+  if (env.MEMORY_BROWSER_EVIDENCE) {
+    await status.screenshot({path: join(env.MEMORY_BROWSER_EVIDENCE, 'personal-forget-applied-390.png')});
+  }
+  await page.unroute('**/api/forget', intercept);
+  return {width: 390, preview_post_count: 0, retry_same_receipt: true, watermark, other_owner_status: other.status(), retained_slots: await readSlots()};
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.MEMORY_TEST_CHROME, headless: true });
   try {
@@ -149,6 +223,7 @@ async function run() {
     }
 
     const consent = await checkConsentCards(page);
+    const personalForget = await checkPersonalForget(page);
     await page.setViewportSize({width: 1280, height: 845});
     for (const token of [env.MEMORY_BROWSER_REVIEWER, env.MEMORY_BROWSER_OWNER]) {
       await enter(page, token);
@@ -239,7 +314,7 @@ async function run() {
     process.stdout.write(JSON.stringify({ chromium: browser.version(), checks: [
       'search-current-scope', 'switch-purpose-clears-previous-evidence', 'sentence-and-quote', 'policy-export', 'reader-has-no-draft-form',
       'keyboard-votes-with-two-accounts', 'timestamped-reviewer-receipts', 'withdrawal-impact-by-claim', 'maintenance-console', 'anonymous-share-before-withdrawal'
-    ], mobile_widths: [768, 390, 320], consent }));
+    ], mobile_widths: [768, 390, 320], consent, personal_forget: personalForget }));
   } finally {
     await browser.close();
   }
