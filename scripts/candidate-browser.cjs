@@ -82,7 +82,24 @@ async function verifyCandidates(browser, width) {
       await mkdir(env.MEMORY_TEST_EVIDENCE_DIR, {recursive: true});
       await page.screenshot({path: join(env.MEMORY_TEST_EVIDENCE_DIR, `candidates-${width}.png`), fullPage: true});
     }
+    await page.getByRole('button', {name: '来源冲突', exact: true}).press('Enter');
+    await page.getByRole('button', {name: '下一页', exact: true}).press('Enter');
+    const receipt = page.getByText('冲突回执 #' + env.MEMORY_BROWSER_CONFLICT, {exact: true});
+    const conflict = page.locator('section.panel').filter({has: receipt});
+    await conflict.getByRole('button', {name: '查看保留的原文', exact: true}).press('Enter');
+    await page.waitForFunction(() => document.activeElement?.textContent === '保留的原文段落');
+    await conflict.getByText('应用 assistant · 会话 web-session · 段落 web-source', {exact: true}).waitFor();
+    assert.equal(await conflict.locator('blockquote').textContent(), 'Remember my notifications as sms.');
+    assert.equal(await conflict.getByText(/as fax/).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    if (env.MEMORY_TEST_EVIDENCE_DIR) {
+      await conflict.screenshot({path: join(env.MEMORY_TEST_EVIDENCE_DIR, `source-conflict-${width}.png`)});
+    }
+    await page.getByRole('button', {name: '当前记忆', exact: true}).press('Enter');
+    const saved = page.locator('section.panel').filter({has: page.getByRole('heading', {name: 'notifications · R1', exact: true})});
+    assert.equal(await saved.locator('blockquote').textContent(), 'Remember my notifications as sms.');
     console.log(`${width}px candidate groups, evidence, and comparable timestamps verified`);
+    console.log(`${width}px source conflict receipt located the retained passage and matching effective R1`);
   } finally {
     await page.context().close();
   }

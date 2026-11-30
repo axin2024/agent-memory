@@ -278,6 +278,12 @@ func TestHTTP(t *testing.T) {
 		t.Fatalf("missing rule candidate: %+v (%v)", units, err)
 	}
 	if browser := os.Getenv("MEMORY_TEST_CANDIDATE_BROWSER"); browser != "" {
+		browserCollision := source
+		browserCollision.Statement = "Remember my notifications as fax."
+		receipt := receive(browserCollision, false)
+		if receive(browserCollision, true) != receipt {
+			t.Fatal("browser conflict replay changed the receipt")
+		}
 		comparison := memory.Consent{App: "assistant", Purpose: "browser-review", Read: true, Write: true, Expires: time.Now().Add(time.Hour)}
 		request("POST", "/api/consent", owner, comparison, 200)
 		preference := manual
@@ -298,7 +304,8 @@ func TestHTTP(t *testing.T) {
 		preference.Occurred = manual.Occurred
 		request("POST", "/api/source", secondApp, preference, 200)
 		command := exec.CommandContext(ctx, "node", browser)
-		command.Env = append(os.Environ(), "MEMORY_BROWSER_ORIGIN="+server.URL, "MEMORY_BROWSER_OWNER="+owner, "MEMORY_BROWSER_APP="+app)
+		command.Env = append(os.Environ(), "MEMORY_BROWSER_ORIGIN="+server.URL, "MEMORY_BROWSER_OWNER="+owner,
+			"MEMORY_BROWSER_APP="+app, "MEMORY_BROWSER_CONFLICT="+receipt)
 		output, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("candidate browser checks: %v\n%s", err, output)

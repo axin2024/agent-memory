@@ -112,6 +112,13 @@ function sourcePositionText(source) {
   return `应用 ${source.app} · 会话 ${source.session} · 段落 ${source.external_id}`;
 }
 
+function renderSourceLocation(output, source, title) {
+  const heading = el('h3', title);
+  heading.tabIndex = -1;
+  output.replaceChildren(heading, el('p', sourcePositionText(source)), el('blockquote', source.evidence));
+  return heading;
+}
+
 function personalRecall() {
   const node = panel('查询记忆');
   const owner = session.who.role === 'owner';
@@ -165,9 +172,7 @@ function personalSourceLookup(select) {
     output.replaceChildren();
     const source = await api('source/locate', {app: session.who.actor, ...values});
     if (current !== request || !node.isConnected) return;
-    const heading = el('h3', '原文段落');
-    heading.tabIndex = -1;
-    output.append(heading, el('p', sourcePositionText(source)), el('blockquote', source.evidence));
+    const heading = renderSourceLocation(output, source, '原文段落');
     if (select) output.append(button('选择这个段落', () => {
       select(source);
       output.replaceChildren();
@@ -431,8 +436,15 @@ const sections = {
       if (!page.items.length) cards.append(el('p', '当前页没有待处理的来源冲突。', 'hint'));
       for (const item of page.items) {
         const card = panel(item.external_id);
+        const original = el('div');
+        const openSource = button('查看保留的原文', async () => {
+          original.replaceChildren();
+          const source = await api('source/locate', {app:item.app, session:item.session, external_id:item.external_id});
+          if (!card.isConnected) return;
+          renderSourceLocation(original, source, '保留的原文段落').focus();
+        }, true);
         card.append(el('p', '冲突回执 #' + item.id), el('small', item.app + ' / ' + item.purpose + ' / ' + item.session),
-          el('p', new Date(item.recorded).toLocaleString()),
+          el('p', new Date(item.recorded).toLocaleString()), openSource, original,
           button('确认保留原记录', async () => {
             await api('source-conflicts/dismiss', { id:item.id });
             await load(after);
