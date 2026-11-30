@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$MySQLBin,
-    [ValidateSet('All','Live','Upgrade','Team','TeamLive','TeamCapacity')][string]$Scenario = 'All',
+    [ValidateSet('All','Live','Upgrade','Team','TeamLive','TeamCapacity','Documents')][string]$Scenario = 'All',
     [string]$PreviousBinary
 )
 
@@ -35,6 +35,8 @@ $variables = @{
     MEMORY_TEST_TEAM_POLICY_DSN = "memory_test:$password@tcp(127.0.0.1:$port)/memory_team_policy"
     MEMORY_TEST_TEAM_RESTORE_DSN = "memory_test:$password@tcp(127.0.0.1:$port)/memory_team_restore"
     MEMORY_TEST_TEAM_QUALITY_DSN = "memory_test:$password@tcp(127.0.0.1:$port)/memory_team_quality"
+    MEMORY_TEST_DOCUMENT_DSN = "memory_test:$password@tcp(127.0.0.1:$port)/memory_documents"
+    MEMORY_TEST_DOCUMENT_WEB_DSN = "memory_test:$password@tcp(127.0.0.1:$port)/memory_document_web"
 }
 $original = @{}
 $process = $null
@@ -63,6 +65,10 @@ CREATE DATABASE memory_team_restore CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_b
 GRANT ALL ON memory_team_restore.* TO 'memory_test'@'127.0.0.1';
 CREATE DATABASE memory_team_quality CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
 GRANT ALL ON memory_team_quality.* TO 'memory_test'@'127.0.0.1';
+CREATE DATABASE memory_documents CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+GRANT ALL ON memory_documents.* TO 'memory_test'@'127.0.0.1';
+CREATE DATABASE memory_document_web CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+GRANT ALL ON memory_document_web.* TO 'memory_test'@'127.0.0.1';
 "@ | Set-Content -LiteralPath $init -Encoding ascii
     $process = Start-Process -FilePath $mysqld -ArgumentList ($argsForMySQL + @('--bind-address=127.0.0.1', "--port=$port", ('--init-file="{0}"' -f $init))) -PassThru -WindowStyle Hidden
     foreach ($item in $variables.Keys) { [Environment]::SetEnvironmentVariable($item, $variables[$item], 'Process') }
@@ -83,6 +89,7 @@ GRANT ALL ON memory_team_quality.* TO 'memory_test'@'127.0.0.1';
             'Team' { go test -v -count=1 -timeout 5m -run '^TestTeam(Lifecycle|MembershipExpiry|QualityQueue)$' ./internal/memory }
             'TeamLive' { go test -v -count=1 -timeout 10m -run '^TestTeamLive$' ./internal/memory }
             'TeamCapacity' { go test -v -count=1 -timeout 8m -run '^TestTeamCapacity$' ./internal/memory }
+            'Documents' { go test -v -count=1 -timeout 5m -run '^TestDocuments' ./... }
             'Upgrade' {
                 if (!$PreviousBinary) { throw 'Pass the previous release binary with -PreviousBinary.' }
                 & "$PSScriptRoot/test-upgrade.ps1" -PreviousBinary $PreviousBinary -MySQLBin $mysqlBinPath -SQLPort $port -Fixture $fixture

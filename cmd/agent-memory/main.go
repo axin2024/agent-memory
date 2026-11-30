@@ -129,10 +129,42 @@ func serve(args []string, service *memory.Service) error {
 		}
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	repos, err := memory.ParseDocumentRepositories(os.Getenv("MEMORY_DOCUMENT_REPOSITORIES"))
+	if err != nil {
+		return err
+	}
+	configCtx, configCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	err = service.InstallDocumentRepositories(configCtx, repos)
+	configCancel()
+	if err != nil {
+		return err
+	}
 	server := &http.Server{Addr: *address, Handler: web.New(service, model, logger, embedding), ReadHeaderTimeout: 4 * time.Second,
 		ReadTimeout: 12 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 * 1024}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	if len(repos) != 0 {
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			poll := time.NewTicker(15 * time.Second)
+			defer poll.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-poll.C:
+					if err := service.SyncDueDocuments(ctx); err != nil && ctx.Err() == nil {
+						logger.Warn("document sync cycle failed")
+					}
+				}
+			}
+		}()
+		defer func() {
+			cancel()
+			<-stopped
+		}()
+	}
 	if model != nil {
 		stopped := make(chan struct{})
 		go func() {

@@ -30,6 +30,8 @@
     }
     node.append(el('p', '用途 · ' + claim.purpose), el('p', '有效期 · ' + localTime(claim.valid_from) + ' 至 ' + localTime(claim.expires_at), 'hint'));
     if (claim.explanation) node.append(el('p', claim.explanation, 'hint'));
+    if (claim.evidence_status) node.append(el('p', claim.evidence_status === 'review-required' ?
+      '引用原文有变更 · 待复核' : '来源暂未同步 · 显示上次获准的版本', 'hint'));
     for (const [index, sentence] of (claim.sentences ?? []).entries()) {
       const row = el('section', undefined, 'knowledge-sentence');
       const statement = el('div');
@@ -40,15 +42,16 @@
         const source = el('h4', '获准原文 · 授权 v' + cite.grant_rev);
         source.tabIndex = -1;
         const back = button('返回当前段落', () => link.focus(), true);
-        function show(fragment) {
+        function show(fragment, paragraph) {
           excerpt.replaceChildren(source);
-          if (fragment) excerpt.append(el('blockquote', fragment.excerpt),
-            el('small', '来源 ' + fragment.source + ' · 字节 ' + fragment.start + '–' + fragment.end),
+          if (fragment) excerpt.append(el('blockquote', paragraph?.text ?? fragment.excerpt),
+            el('small', fragment.document ? documentPosition(fragment.document) :
+              '来源 ' + fragment.source + ' · 字节 ' + fragment.start + '–' + fragment.end),
             el('small', '用途 ' + claim.purpose + ' · 授权至 ' + localTime(fragment.expires_at)));
           else excerpt.append(el('p', '此处证据目前不可访问。'));
           excerpt.append(back);
         }
-        const link = button('查看原文 · 授权 v' + cite.grant_rev, async () => {
+        const link = button(cite.document ? '定位原文 · ' + cite.document.path : '查看原文 · 授权 v' + cite.grant_rev, async () => {
           excerpt.replaceChildren(source, el('p', '正在核对当前授权…'));
           excerpt.hidden = false;
           try {
@@ -60,8 +63,11 @@
               focusHeading(replacement);
               return;
             }
-            show((current.citations ?? []).find(item => item.sentence === index && item.nomination_id === cite.nomination_id &&
-              item.start === cite.start && item.end === cite.end && item.grant_rev === cite.grant_rev));
+            const fragment = (current.citations ?? []).find(item => item.sentence === index && item.nomination_id === cite.nomination_id &&
+              item.start === cite.start && item.end === cite.end && item.grant_rev === cite.grant_rev);
+            const original = fragment?.document ? await api(fragment.document.url.slice('/api/'.length)) : null;
+            if (!node.isConnected) return;
+            show(fragment, original?.paragraphs[0]);
             source.focus();
           } catch (error) {
             if (!node.isConnected) return;
@@ -207,12 +213,169 @@
       node.append(draft);
     }
     const clearReview = showReview(node, space, draft);
+    if (['author', 'reviewer', 'maintainer'].includes(space.role)) node.append(documentWorkspace(space, () => {
+      searchRequest++;
+      answers.replaceChildren();
+      clearReview();
+    }));
     if (session.who.role === 'owner') showWithdrawal(node, () => {
       searchRequest++;
       answers.replaceChildren();
       clearReview();
     });
     if (space.role === 'maintainer') showMaintenance(node, space);
+  }
+
+  function documentPosition(reference) {
+    return reference.path + ' · ' + reference.revision + ' · 第 ' +
+      reference.start_line + '–' + reference.end_line + ' 行';
+  }
+
+  function documentWorkspace(space, clearSearch) {
+    const reviewer = ['maintainer', 'reviewer'].includes(space.role);
+    const maintainer = space.role === 'maintainer';
+    const author = ['author', 'maintainer'].includes(space.role);
+    const base = path(space);
+    const byPurpose = purpose(space);
+    const node = panel('Git 文档与变更复核');
+    const catalog = el('div');
+    const preview = el('section');
+    const sources = el('div');
+    const sourceInfo = el('section');
+    const queue = el('div');
+    const investigation = el('section');
+    let previewRequest = 0, sourceRequest = 0, impactRequest = 0;
+
+    async function openDocument(id) {
+      const request = ++previewRequest;
+      const item = await api(base + '/documents/' + picker(id) + byPurpose);
+      if (!node.isConnected || request !== previewRequest) return;
+      preview.replaceChildren(el('h3', item.path), el('p', item.revision, 'hint'));
+      for (const paragraph of item.paragraphs) {
+        const fragment = el('section', undefined, 'knowledge-evidence');
+        if (paragraph.heading) fragment.append(el('h4', paragraph.heading));
+        fragment.append(el('blockquote', paragraph.text), el('small', documentPosition({ ...item, ...paragraph })));
+        if (author) fragment.append(button('提名此段落', async () => {
+          const saved = await api(base + '/documents/' + picker(id) + '/nominate', {
+            purpose: space.purpose, revision: item.revision, anchor: paragraph.anchor, expires_at: iso(Date.now() + 7 * 86400000),
+          });
+          fragment.append(el('p', '已提名 · ' + saved.nomination_id + ' · 授权 v' + saved.grant_rev + ' · 字节 ' + saved.start + '–' + saved.end));
+        }, true));
+        preview.append(fragment);
+      }
+    }
+    async function refreshCatalog() {
+      const records = await api(base + '/documents' + byPurpose);
+      catalog.replaceChildren(...records.map(item => button(item.path, () => openDocument(item.document_id), true)));
+      if (!records.length) catalog.append(el('p', '当前没有已同步的文档。'));
+    }
+    node.append(button('浏览已同步文档', refreshCatalog, true), catalog, preview);
+    async function openSource(id) {
+      const request = ++sourceRequest;
+      const resource = base + '/document-sources/' + picker(id);
+      const source = await api(resource + byPurpose);
+      if (!node.isConnected || request !== sourceRequest) return;
+      const status = { unseen: '待首次同步', synced: '已同步', unchanged: '没有新修订', offline: '暂时离线',
+        'invalid-batch': '批次校验失败', 'access-revoked': '读取权限已撤回' };
+      sourceInfo.replaceChildren(el('h3', source.source_id), el('p', [source.repository, source.branch, status[source.status]].join(' · ')),
+        el('p', '允许路径 · ' + source.prefixes.join('、')), el('p', '最后成功提交 · ' + (source.last_success_sha ?? '尚无')),
+        el('p', source.last_success_at ? '同步于 ' + localTime(source.last_success_at) : '尚无成功同步记录', 'hint'));
+      if (maintainer && source.enabled) {
+        sourceInfo.append(button('同步此来源', async () => {
+          await api(resource + '/sync' + byPurpose, undefined, 'POST');
+          preview.replaceChildren();
+          clearSearch();
+          await Promise.all([openSource(id), refreshCatalog(), refreshImpacts()]);
+        }, true));
+        const permissions = el('details');
+        permissions.append(el('summary', '读取授权'), button('撤回来源读取权', async () => {
+          await api(resource + byPurpose, {enabled: false}, 'PUT');
+          preview.replaceChildren();
+          clearSearch();
+          await Promise.all([openSource(id), refreshCatalog(), refreshImpacts()]);
+        }, true));
+        sourceInfo.append(permissions);
+      }
+      const log = el('ul');
+      const kinds = { added: '新增', modified: '修改', renamed: '改名', deleted: '删除', 'access-revoked': '撤权' };
+      for (const run of source.runs ?? []) {
+        const line = el('li', [status[run.status], localTime(run.created_at), run.revision_sha, run.actor].filter(Boolean).join(' · '));
+        if (run.changes.length) {
+          const changes = el('ul');
+          for (const change of run.changes) changes.append(el('li',
+            [kinds[change.kind], change.previous_path, change.path].filter(Boolean).join(' · ')));
+          line.append(changes);
+        }
+        log.append(line);
+      }
+      const history = el('details');
+      history.append(el('summary', '同步记录'), log);
+      sourceInfo.append(history);
+    }
+    async function refreshSources() {
+      const records = await api(base + '/document-sources' + byPurpose);
+      sources.replaceChildren(...records.map(item => button(item.source_id, () => openSource(item.source_id), true)));
+      if (!records.length) sources.append(el('p', '暂无已登记的来源。'));
+    }
+    function versionEvidence(title, version) {
+      const item = el('section', undefined, 'knowledge-evidence');
+      item.append(el('h4', title));
+      for (const paragraph of version?.paragraphs ?? []) item.append(el('small',
+        documentPosition({ ...version, ...paragraph })), el('blockquote', paragraph.text));
+      if (!version?.paragraphs?.length) item.append(el('p', '此版本没有对应段落。'));
+      return item;
+    }
+    async function openImpact(id) {
+      const request = ++impactRequest;
+      const resource = base + '/document-impacts/' + picker(id) + byPurpose;
+      const item = await api(resource);
+      if (!node.isConnected || request !== impactRequest) return;
+      const compare = el('div', undefined, 'document-compare');
+      compare.append(versionEvidence('已引用的段落', item.old_document), versionEvidence('新版本段落', item.new_document));
+      for (const evidence of item.other_evidence ?? []) compare.append(versionEvidence('同主题的其他来源', evidence));
+      investigation.replaceChildren(el('h3', item.topic + ' · 来源复核'),
+        el('p', (item.old_claim ?? []).join(' ')), compare);
+      if (item.old_approvals?.length) {
+        const votes = el('ul');
+        for (const vote of item.old_approvals) votes.append(el('li', vote.actor + ' · ' + vote.reason));
+        investigation.append(el('h4', '原结论的审批依据'), votes);
+      }
+      if (item.decision) {
+        investigation.append(el('p', [item.decision.action, item.decision.actor, item.decision.reason, localTime(item.decision.decided_at)].join(' · ')));
+      } else {
+        investigation.append(form([['action', '决定（keep / replace / merge / withdraw）'],
+          ['successor', '已批准的后续结论编号', 'text', '', true], ['reason', '决议理由']], '记录复核决定', async values => {
+          await api(resource, {action: values.action, successor_claim_id: values.successor, reason: values.reason});
+          clearSearch();
+          await Promise.all([openImpact(id), refreshImpacts()]);
+        }));
+      }
+    }
+    async function refreshImpacts() {
+      const records = await api(base + '/document-impacts' + byPurpose);
+      const tags = { modified: '原文改版', deleted: '文档删除', 'access-revoked': '来源撤权' };
+      queue.replaceChildren(...records.map(item => button(
+        [item.decision ? '已决议' : '待复核', tags[item.kind], item.claim_id].join(' · '), () => openImpact(item.impact_id), true)));
+      if (!records.length) queue.append(el('p', '没有需要查看的来源变更。'));
+    }
+    if (reviewer) node.append(button('读取文档来源', refreshSources, true), sources, sourceInfo,
+      button('查看来源变更队列', refreshImpacts, true), queue, investigation);
+    if (maintainer) {
+      const settings = el('details');
+      settings.append(el('summary', '连接只读 Git 来源'), form([
+        ['id', '来源标识'], ['repository', '已授权的仓库别名'], ['branch', '分支', 'text', 'main'],
+        ['prefixes', '允许目录（每行一个）', 'area', 'docs'], ['interval', '同步间隔（分钟）', 'number', '30'],
+        ['audience', '可读取角色（members 或 reviewers）', 'text', 'members'],
+      ], '保存来源', async values => {
+        const id = picker(values.id);
+        await api(base + '/document-sources/' + id + byPurpose, {enabled: true, repository: values.repository,
+          branch: values.branch, prefixes: values.prefixes.split(/\r?\n/).map(word => word.trim()).filter(Boolean),
+          interval_minutes: Number(values.interval), audience: values.audience}, 'PUT');
+        await Promise.all([refreshSources(), openSource(values.id)]);
+      }));
+      node.append(settings);
+    }
+    return node;
   }
 
   function teamMembershipPanel(space, updateRevision) {

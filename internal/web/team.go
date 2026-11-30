@@ -121,7 +121,7 @@ func (e Endpoint) teamRoutes(mux *http.ServeMux) {
 			return map[string]bool{"applied": err == nil}, err
 		})
 	})
-	for _, suffix := range []string{"/search", "/export"} {
+	for _, suffix := range []string{"/search", "/export", "/context"} {
 		bind("POST "+base+suffix, func(w http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
 			return input(w, r, func(in memory.TeamQuery) (any, error) {
 				in.Export = suffix == "/export"
@@ -129,6 +129,7 @@ func (e Endpoint) teamRoutes(mux *http.ServeMux) {
 			})
 		})
 	}
+	e.documentRoutes(bind)
 	bind("POST "+base+"/reindex", func(w http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
 		ctx, cancel := teamMaintenance(w, r)
 		defer cancel()

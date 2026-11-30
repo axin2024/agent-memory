@@ -82,3 +82,6 @@ output:empty { display:none; } output[data-error] { background:#793447; }
 .membership-facts dt { color:var(--muted); }
 .membership-facts dd { margin:0; }
 @media (max-width:720px) { .knowledge-sentence { grid-template-columns:minmax(0,1fr); gap:8px; } }
+.document-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .75rem; }
+.document-compare > section { min-width: 0; overflow-wrap: anywhere; }
+.document-compare blockquote { white-space: pre-wrap; }

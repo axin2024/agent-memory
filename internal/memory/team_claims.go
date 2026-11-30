@@ -20,10 +20,11 @@ type EvidenceSpan struct {
 
 type TeamCitation struct {
 	EvidenceSpan
-	Source   string    `json:"source"`
-	GrantRev uint64    `json:"grant_rev"`
-	Expires  time.Time `json:"expires_at"`
-	Excerpt  string    `json:"excerpt"`
+	Source   string            `json:"source"`
+	GrantRev uint64            `json:"grant_rev"`
+	Expires  time.Time         `json:"expires_at"`
+	Excerpt  string            `json:"excerpt"`
+	Document *DocumentCitation `json:"document,omitempty"`
 }
 
 type TeamClaimInput struct {
@@ -40,25 +41,26 @@ type TeamClaimInput struct {
 }
 
 type TeamClaim struct {
-	ID            string         `json:"claim_id"`
-	Space         string         `json:"space_id"`
-	Purpose       string         `json:"purpose"`
-	Rev           uint64         `json:"claim_rev"`
-	Author        string         `json:"author"`
-	Topic         string         `json:"topic"`
-	Applicability string         `json:"applicability"`
-	Sentences     []string       `json:"sentences,omitempty"`
-	ValidFrom     time.Time      `json:"valid_from"`
-	Expires       time.Time      `json:"expires_at"`
-	Supersedes    string         `json:"supersedes,omitempty"`
-	State         string         `json:"review_state"`
-	ReviewVotes   []TeamVote     `json:"review_votes"`
-	MissingGrants []string       `json:"missing_grants"`
-	Citations     []TeamCitation `json:"citations,omitempty"`
-	ReviewReason  string         `json:"review_reason,omitempty"`
-	Model         *TeamModelNote `json:"model_provenance,omitempty"`
-	Withdrawal    uint64         `json:"withdrawal_seq,omitempty"`
-	Replay        bool           `json:"replayed,omitempty"`
+	ID             string         `json:"claim_id"`
+	Space          string         `json:"space_id"`
+	Purpose        string         `json:"purpose"`
+	Rev            uint64         `json:"claim_rev"`
+	Author         string         `json:"author"`
+	Topic          string         `json:"topic"`
+	Applicability  string         `json:"applicability"`
+	Sentences      []string       `json:"sentences,omitempty"`
+	ValidFrom      time.Time      `json:"valid_from"`
+	Expires        time.Time      `json:"expires_at"`
+	Supersedes     string         `json:"supersedes,omitempty"`
+	State          string         `json:"review_state"`
+	ReviewVotes    []TeamVote     `json:"review_votes"`
+	MissingGrants  []string       `json:"missing_grants"`
+	Citations      []TeamCitation `json:"citations,omitempty"`
+	ReviewReason   string         `json:"review_reason,omitempty"`
+	Model          *TeamModelNote `json:"model_provenance,omitempty"`
+	Withdrawal     uint64         `json:"withdrawal_seq,omitempty"`
+	EvidenceStatus string         `json:"evidence_status,omitempty"`
+	Replay         bool           `json:"replayed,omitempty"`
 }
 
 type TeamVote struct {
@@ -84,7 +86,8 @@ func readTeamEvidence(ctx context.Context, tx *sql.Tx, tenant, space, purpose, i
 		LEAST(n.expires,src.expires),n.allow_model,n.actor FROM team_nominations n JOIN sources src
 		ON (src.scope_hash,src.source_hash)=(n.source_scope,n.source_hash) AND src.digest=n.source_digest
 		WHERE n.tenant=? AND n.space_id=? AND n.purpose=? AND n.nomination=? AND n.revoked_seq IS NULL
-		AND n.expires>UTC_TIMESTAMP(6) AND src.expires>UTC_TIMESTAMP(6) AND src.statement IS NOT NULL`, tenant, space, purpose, id).
+		AND n.expires>UTC_TIMESTAMP(6) AND src.expires>UTC_TIMESTAMP(6) AND src.statement IS NOT NULL
+		AND `+documentNominationAllowed+` AND `+documentNominationCurrent, tenant, space, purpose, id).
 		Scan(&e.Source, &e.Statement, &e.Rev, &e.Start, &e.End, &e.Expires, &e.Model, &e.Actor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, ErrMissing
@@ -282,11 +285,14 @@ func teamClaimView(ctx context.Context, tx *sql.Tx, tenant, space, purpose, id s
 		return result, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT e.nomination,e.sentence,e.start_byte,e.end_byte,n.source_hash,n.grant_rev,
-		LEAST(n.expires,src.expires),src.statement FROM team_claim_evidence e JOIN team_nominations n
+		LEAST(n.expires,src.expires),src.statement,COALESCE(l.document_id,''),COALESCE(l.revision_sha,''),COALESCE(l.anchor_id,'')
+		FROM team_claim_evidence e JOIN team_nominations n
 		ON (n.tenant,n.space_id,n.nomination)=(e.tenant,e.space_id,e.nomination)
 		LEFT JOIN sources src ON (src.scope_hash,src.source_hash)=(n.source_scope,n.source_hash) AND src.digest=n.source_digest
-		AND src.expires>UTC_TIMESTAMP(6) WHERE e.tenant=? AND e.space_id=? AND e.claim_id=?
-		AND n.revoked_seq IS NULL AND n.expires>UTC_TIMESTAMP(6) ORDER BY e.sentence,e.nomination,e.start_byte`, tenant, space, id)
+		LEFT JOIN team_document_links l ON (l.tenant,l.space_id,l.nomination)=(n.tenant,n.space_id,n.nomination)
+		WHERE e.tenant=? AND e.space_id=? AND e.claim_id=?
+		AND n.revoked_seq IS NULL AND n.expires>UTC_TIMESTAMP(6) AND src.expires>UTC_TIMESTAMP(6)
+		AND `+documentNominationAllowed+` ORDER BY e.sentence,e.nomination,e.start_byte`, tenant, space, id)
 	if err != nil {
 		return result, err
 	}
@@ -295,11 +301,16 @@ func teamClaimView(ctx context.Context, tx *sql.Tx, tenant, space, purpose, id s
 		var cite TeamCitation
 		var statement sql.NullString
 		var expiry sql.NullTime
-		if err = rows.Scan(&cite.Nomination, &cite.Sentence, &cite.Start, &cite.End, &cite.Source, &cite.GrantRev, &expiry, &statement); err != nil {
+		var doc DocumentCitation
+		if err = rows.Scan(&cite.Nomination, &cite.Sentence, &cite.Start, &cite.End, &cite.Source, &cite.GrantRev, &expiry, &statement,
+			&doc.ID, &doc.Revision, &doc.Anchor); err != nil {
 			return result, err
 		}
 		if expiry.Valid && validSpan(statement.String, cite.Start, cite.End) {
 			cite.Expires, cite.Excerpt = expiry.Time, statement.String[cite.Start:cite.End]
+			if doc.ID != "" {
+				cite.Document = &doc
+			}
 			result.Citations = append(result.Citations, cite)
 		}
 	}
@@ -315,6 +326,9 @@ func teamClaimView(ctx context.Context, tx *sql.Tx, tenant, space, purpose, id s
 	if total == 0 || total != len(result.Citations) {
 		result.State, result.Applicability, result.Citations = "withdrawn", "", nil
 		return result, nil
+	}
+	if err := addDocumentCitationDetails(ctx, tx, tenant, space, purpose, id, &result); err != nil {
+		return result, err
 	}
 	if content.Valid && json.Unmarshal([]byte(content.String), &result.Sentences) != nil {
 		return result, ErrRecovery
@@ -398,7 +412,7 @@ func (s *Service) VoteTeamClaim(ctx context.Context, who Identity, space, purpos
 				return ErrConflict
 			}
 		}
-		if claim.State != "awaiting_review" {
+		if claim.State != "awaiting_review" || (in.Decision == "approve" && claim.EvidenceStatus == "review-required") {
 			return ErrConflict
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO team_votes(tenant,space_id,claim_id,actor,decision,reason) VALUES(?,?,?,?,?,?)`,

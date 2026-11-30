@@ -33,3 +33,14 @@ go build -o agent-memory ./cmd/agent-memory
 使用已授权的共享令牌可以访问一个指定版本，链接到期、撤回、事实被替代或相关权限代际改变时停止访问。
 
 [接口与恢复](docs/operations.md) · [验收记录](docs/validation.md) · [产品文档](docs/requirements/01-产品总览-prd.md) · [Apache-2.0](LICENSE)
+### Git 文档来源
+
+在服务进程配置 `MEMORY_DOCUMENT_REPOSITORIES`，将本机只读 Git 检出目录或裸仓绑定到租户和空间。
+
+```json
+{"handbook":{"directory":"/srv/git/handbook.git","tenant":"example","space":"operations"}}
+```
+
+空间维护者在「Git 文档与变更复核」选择仓库别名、分支、目录前缀、读取角色和同步分钟数。摄取使用已提交的 Markdown 和纯文本。应用读取本机发行分支，更新镜像由仓库运维流程负责。允许成员读取的来源可提名段落并沿用双人审核。仅评审者读取的来源用于复核。
+
+搜索、导出和团队提示上下文 `POST /api/team-spaces/{space}/context` 复用当前授权校验。引用携带文件名、Git 提交、段落和行号。资料改版时，评审者可对照原段落、新段落和同标题的其他来源，对结论保留、替换、合并或撤回。删除文档或撤回来源后，成员无法再打开相关引用，评审记录按原空间用途留存。
