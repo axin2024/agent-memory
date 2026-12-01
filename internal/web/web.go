@@ -36,6 +36,9 @@ func New(service *memory.Service, model *memory.Model, logger *slog.Logger, embe
 	mux.HandleFunc("GET /console.css", static("console.css", "text/css"))
 	mux.HandleFunc("GET /console.js", static("console.js", "text/javascript"))
 	mux.HandleFunc("GET /team.js", static("team.js", "text/javascript"))
+	mux.HandleFunc("GET /knowledge-packages", static("packages.html", "text/html"))
+	mux.HandleFunc("GET /packages.js", static("packages.js", "text/javascript"))
+	mux.HandleFunc("GET /packages.css", static("packages.css", "text/css"))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		e.reply(w, r, map[string]string{"status": "ready"}, service.Check(r.Context()))
 	})

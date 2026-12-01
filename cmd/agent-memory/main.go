@@ -143,7 +143,7 @@ func serve(args []string, service *memory.Service) error {
 		ReadTimeout: 12 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16 * 1024}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if len(repos) != 0 {
+	{
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)
@@ -154,6 +154,12 @@ func serve(args []string, service *memory.Service) error {
 				case <-ctx.Done():
 					return
 				case <-poll.C:
+					if err := service.SyncDueSubscriptions(ctx); err != nil && ctx.Err() == nil {
+						logger.Warn("subscription sync cycle failed")
+					}
+					if len(repos) == 0 {
+						continue
+					}
 					if err := service.SyncDueDocuments(ctx); err != nil && ctx.Err() == nil {
 						logger.Warn("document sync cycle failed")
 					}

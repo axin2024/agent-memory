@@ -30,17 +30,18 @@ var (
 //go:embed schema/*.sql
 var schema embed.FS
 
-var migrations = []string{"schema/01.sql", "schema/02.sql", "schema/03.sql", "schema/04.sql", "schema/05.sql", "schema/06.sql", "schema/07.sql"}
+var migrations = []string{"schema/01.sql", "schema/02.sql", "schema/03.sql", "schema/04.sql", "schema/05.sql", "schema/06.sql", "schema/07.sql", "schema/08.sql"}
 
 type Service struct {
-	db            *sql.DB
-	guard         *sql.Conn
-	guardID       uint64
-	lockName      string
-	journal       *Journal
-	mu            sync.RWMutex
-	unavailable   bool
-	documentRepos DocumentRepositories
+	packageSession string
+	db             *sql.DB
+	guard          *sql.Conn
+	guardID        uint64
+	lockName       string
+	journal        *Journal
+	mu             sync.RWMutex
+	unavailable    bool
+	documentRepos  DocumentRepositories
 }
 
 type Identity struct {
@@ -152,7 +153,7 @@ func Open(ctx context.Context, db *sql.DB, path string, key []byte) (*Service, e
 		unlock(guard, name)
 		return nil, err
 	}
-	service := &Service{db: db, guard: guard, guardID: guardID, lockName: name, journal: journal}
+	service := &Service{db: db, guard: guard, guardID: guardID, lockName: name, journal: journal, packageSession: randomID(16)}
 	if err = service.recover(ctx); err != nil {
 		service.Close()
 		return nil, err

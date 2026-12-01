@@ -125,11 +125,13 @@ func (e Endpoint) teamRoutes(mux *http.ServeMux) {
 		bind("POST "+base+suffix, func(w http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
 			return input(w, r, func(in memory.TeamQuery) (any, error) {
 				in.Export = suffix == "/export"
+				in.Model = suffix == "/context"
 				return s.SearchTeam(r.Context(), who, space(r), in, e.embed)
 			})
 		})
 	}
 	e.documentRoutes(bind)
+	e.packageRoutes(bind)
 	bind("POST "+base+"/reindex", func(w http.ResponseWriter, r *http.Request, who memory.Identity) (any, error) {
 		ctx, cancel := teamMaintenance(w, r)
 		defer cancel()

@@ -14,6 +14,8 @@ import (
 )
 
 type TeamQuery struct {
+	Model   bool      `json:"-"`
+	Region  string    `json:"region,omitempty"`
 	Purpose string    `json:"purpose"`
 	Query   string    `json:"query"`
 	AsOf    time.Time `json:"as_of,omitempty"`
@@ -23,6 +25,7 @@ type TeamQuery struct {
 }
 
 type TeamHit struct {
+	Origin *PackageOrigin `json:"package_origin,omitempty"`
 	TeamClaim
 	Score       float64 `json:"score"`
 	Explanation string  `json:"explanation"`
@@ -269,6 +272,23 @@ func (s *Service) SearchTeam(ctx context.Context, who Identity, space string, in
 			result.Suppressed++
 			continue
 		}
+		// A regional interpretation may only enter an answer through its reviewed package version.
+		var dependent bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM team_local_explanations WHERE tenant=? AND consumer=? AND basis_claim=?)", who.Tenant, space, rank.id).Scan(&dependent); err != nil {
+			return result, err
+		}
+		if dependent {
+			continue
+		}
+		if in.Model {
+			var prohibited bool
+			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM team_claim_evidence e JOIN team_nominations n USING(tenant,space_id,nomination) WHERE e.tenant=? AND e.space_id=? AND e.claim_id=? AND NOT n.allow_model)", who.Tenant, space, rank.id).Scan(&prohibited); err != nil {
+				return result, err
+			}
+			if prohibited {
+				continue
+			}
+		}
 		claim, err := teamClaimView(ctx, tx, who.Tenant, space, in.Purpose, rank.id, false)
 		if err != nil && !errors.Is(err, ErrMissing) {
 			return result, err
@@ -286,6 +306,26 @@ func (s *Service) SearchTeam(ctx context.Context, who Identity, space string, in
 		result.Hits = append(result.Hits, TeamHit{TeamClaim: claim, Score: math.Round(teamScore(rank)*10000) / 10000, Explanation: explanation})
 		if len(result.Hits) == in.Limit {
 			break
+		}
+	}
+	shared, err := s.subscribedHits(ctx, tx, who, space, in)
+	if err != nil {
+		return TeamSearchResult{}, err
+	}
+	if len(shared) > 0 {
+		combined := append(shared, result.Hits...)
+		result.Hits = nil
+		seen := make(map[string]bool)
+		for _, hit := range combined {
+			key := hit.Space + "/" + hit.ID
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			result.Hits = append(result.Hits, hit)
+			if len(result.Hits) == in.Limit {
+				break
+			}
 		}
 	}
 	if len(result.Hits) == 0 {
